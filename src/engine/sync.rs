@@ -5,7 +5,8 @@ use std::{
 };
 
 use super::{
-	CHUNK_SIZE, Diff, Error, Progress, SystemFiles, Watch, progress::Tally,
+	CHUNK_SIZE, Diff, Error, Progress, SystemFiles, Watch, alias::Alias,
+	compare::DiffEntry, progress::Tally,
 };
 
 /// What a sync did.
@@ -17,9 +18,24 @@ pub struct SyncReport {
 	pub failed: Vec<Error>,
 }
 
+impl SyncReport {
+	/// Takes in how one file went. Only being cancelled ends the run.
+	fn note(&mut self, copied: Result<u64, Error>) -> Result<(), Error> {
+		match copied {
+			Ok(bytes) => {
+				self.copied += 1;
+				self.bytes += bytes;
+			},
+			Err(Error::Cancelled) => return Err(Error::Cancelled),
+			Err(failure) => self.failed.push(failure),
+		}
+		Ok(())
+	}
+}
+
 impl Diff {
-	/// Copies every missing or different file from the source into the
-	/// target.
+	/// Copies every selected missing or different file from the source into
+	/// the target.
 	///
 	/// Reads only from the source and never deletes anything in the target.
 	pub fn sync(&self, watch: Watch) -> Result<SyncReport, Error> {
@@ -27,38 +43,58 @@ impl Diff {
 		let mut tally = Tally::new(
 			watch,
 			Progress::Copying,
-			self.to_copy().count(),
+			self.files_to_copy(),
 			self.bytes_to_copy(),
 		);
+		// Finder aliases go last: what they point at has to be in the target
+		// before an alias can point at it there.
+		let mut aliases = Vec::new();
 
 		for entry in self.to_copy() {
-			// A drive that went away must stop the run, and must never be
-			// replaced by a freshly created local folder of the same name.
-			for root in [&self.source, &self.target] {
-				if !root.is_dir() {
-					return Err(Error::FolderUnavailable { path: root.clone() });
-				}
-			}
-
+			self.folders_present()?;
 			tally.begin(entry.folder());
-			let copied = FileCopy {
-				from: &entry.source_file,
-				to: &entry.target_file,
-			}
-			.run(&mut tally);
-			tally.end(entry.size);
-
-			match copied {
-				Ok(bytes) => {
-					outcome.copied += 1;
-					outcome.bytes += bytes;
+			let copied = match FileCopy::of(entry).run(&mut tally) {
+				Ok(Copied::Later(alias)) => {
+					aliases.push((entry, alias));
+					continue;
 				},
-				Err(Error::Cancelled) => return Err(Error::Cancelled),
-				Err(failure) => outcome.failed.push(failure),
-			}
+				Ok(Copied::Now(bytes)) => Ok(bytes),
+				Err(failure) => Err(failure),
+			};
+			tally.end(entry.size);
+			outcome.note(copied)?;
+		}
+
+		for (entry, alias) in aliases {
+			self.folders_present()?;
+			tally.watch.proceed()?;
+			tally.begin(entry.folder());
+			let alias = alias.moved(&self.source, &self.target);
+			let copy = FileCopy::of(entry);
+			let copied = copy
+				.place(|partial| alias.write(partial).map_err(Error::write(copy.to)));
+			tally.end(entry.size);
+			outcome.note(copied)?;
 		}
 		Ok(outcome)
 	}
+
+	/// A drive that went away must stop the run, and must never be replaced
+	/// by a freshly created local folder of the same name.
+	fn folders_present(&self) -> Result<(), Error> {
+		match [&self.source, &self.target].into_iter().find(|root| !root.is_dir()) {
+			Some(gone) => Err(Error::FolderUnavailable { path: gone.clone() }),
+			None => Ok(()),
+		}
+	}
+}
+
+/// What became of a file that was to be copied.
+enum Copied {
+	/// It is in the target, with so many bytes.
+	Now(u64),
+	/// It is a Finder alias, which is written once everything else is.
+	Later(Alias),
 }
 
 /// One file on its way from the source to the target.
@@ -71,20 +107,75 @@ struct FileCopy<'a> {
 	to: &'a Path,
 }
 
-impl FileCopy<'_> {
-	/// Copies the file and returns the number of bytes written.
-	fn run(&self, tally: &mut Tally) -> Result<u64, Error> {
+impl<'a> FileCopy<'a> {
+	fn of(entry: &'a DiffEntry) -> Self {
+		Self {
+			from: &entry.source_file,
+			to: &entry.target_file,
+		}
+	}
+
+	/// Copies the file and returns the number of bytes written, unless the
+	/// file turns out to be a Finder alias; that is handed back unwritten.
+	fn run(&self, tally: &mut Tally) -> Result<Copied, Error> {
+		// Open the source first so that an unreadable file creates no folders.
+		let mut source = File::open(self.from).map_err(Error::read(self.from))?;
+		let mut chunk = vec![0; CHUNK_SIZE];
+		let start = self.read(&mut source, &mut chunk, tally)?;
+		if let Some(alias) = Alias::read(self.from, &chunk[..start]) {
+			return Ok(Copied::Later(alias));
+		}
+
+		let copied = self.place(|partial| {
+			let mut target = File::create(partial).map_err(Error::write(self.to))?;
+			let (mut read, mut bytes) = (start, 0);
+			while read > 0 {
+				target.write_all(&chunk[..read]).map_err(Error::write(self.to))?;
+				bytes += read as u64;
+				tally.add(read as u64);
+				read = self.read(&mut source, &mut chunk, tally)?;
+			}
+			Ok(bytes)
+		});
+		copied.map(Copied::Now)
+	}
+
+	/// Reads the next chunk of the source, unless the run was told to stop.
+	/// Nothing read means the file has ended.
+	fn read(
+		&self,
+		source: &mut File,
+		chunk: &mut [u8],
+		tally: &Tally,
+	) -> Result<usize, Error> {
+		loop {
+			tally.watch.proceed()?;
+			match source.read(chunk) {
+				Err(error) if error.kind() == io::ErrorKind::Interrupted => {},
+				read => return read.map_err(Error::read(self.from)),
+			}
+		}
+	}
+
+	/// Puts a file in place: `write` makes it under the temporary name it is
+	/// given and says how large it is; it then gets the date of the source
+	/// and its real name. Failures name the real destination, which is what
+	/// the user knows.
+	fn place(
+		&self,
+		write: impl FnOnce(&Path) -> Result<u64, Error>,
+	) -> Result<u64, Error> {
 		let partial = self.partial();
-		let copied = self.write(&partial, tally).and_then(|bytes| {
+		let placed = self.stage(&partial, write).and_then(|bytes| {
 			fs::rename(&partial, self.to)
 				.map(|()| bytes)
 				.map_err(Error::write(self.to))
 		});
-		if copied.is_err() {
+		if placed.is_err() {
 			// Best effort: scans skip a leftover and the next run overwrites it.
 			let _ = fs::remove_file(&partial);
 		}
-		copied
+		placed
 	}
 
 	/// The temporary neighbour of the destination.
@@ -94,39 +185,23 @@ impl FileCopy<'_> {
 		self.to.with_file_name(name)
 	}
 
-	/// Writes the source's bytes and modification date to `partial`.
-	/// Failures name the real destination, which is what the user knows.
-	fn write(&self, partial: &Path, tally: &mut Tally) -> Result<u64, Error> {
-		// Open the source first so that an unreadable file creates no folders.
-		let mut source = File::open(self.from).map_err(Error::read(self.from))?;
-		let modified = source
-			.metadata()
+	/// Has `write` make the file at `partial` and dates it like the source.
+	fn stage(
+		&self,
+		partial: &Path,
+		write: impl FnOnce(&Path) -> Result<u64, Error>,
+	) -> Result<u64, Error> {
+		let modified = fs::metadata(self.from)
 			.and_then(|metadata| metadata.modified())
 			.map_err(Error::read(self.from))?;
-
 		if let Some(folder) = partial.parent() {
 			fs::create_dir_all(folder).map_err(Error::write(self.to))?;
 		}
-		let mut target = File::create(partial).map_err(Error::write(self.to))?;
-		let mut chunk = vec![0; CHUNK_SIZE];
-		let mut bytes = 0;
+		let bytes = write(partial)?;
 
-		loop {
-			tally.watch.proceed()?;
-			let read = match source.read(&mut chunk) {
-				Ok(0) => break,
-				Ok(read) => read,
-				Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-				Err(error) => return Err(Error::read(self.from)(error)),
-			};
-			target.write_all(&chunk[..read]).map_err(Error::write(self.to))?;
-			bytes += read as u64;
-			tally.add(read as u64);
-		}
-
-		// Close before dating the file: some network file systems stamp the
-		// modification date again when buffered data is flushed on close.
-		drop(target);
+		// The file is closed by now. Dating it earlier would not last: some
+		// network file systems stamp the modification date again when
+		// buffered data is flushed on close.
 		File::options()
 			.write(true)
 			.open(partial)
@@ -183,6 +258,125 @@ mod tests {
 
 		assert_eq!(fs::read(pair.target.join("alt/keep.jpg")).unwrap(), b"keep me");
 		assert!(!pair.source.join("alt").exists(), "nothing flows back");
+	}
+
+	#[test]
+	fn leaves_out_what_was_deselected() {
+		let pair = Pair::new();
+		pair.in_source("a.jpg", b"1");
+		pair.in_source("Mediathek/b.jpg", b"22");
+		pair.in_source("Mediathek/tief/c.jpg", b"333");
+		pair.in_source("z.jpg", b"4444");
+		let mut diff = pair.compare(Mode::Quick);
+		let recorder = Recorder::default();
+
+		diff.findings[0].selected = false;
+		diff.findings[1].selected = false;
+		let report = diff
+			.sync(Watch::reporting(&|progress| recorder.record(progress)))
+			.unwrap();
+
+		assert_eq!(Pair::files(&pair.target), ["z.jpg"]);
+		assert_eq!((report.copied, report.bytes), (1, 4));
+		assert!(matches!(
+			recorder.events().last(),
+			Some(Progress::Copying(copy)) if (copy.total, copy.bytes_total) == (1, 4)
+		));
+	}
+
+	#[test]
+	fn an_alias_into_the_source_points_into_the_target_once_copied() {
+		let pair = Pair::new();
+		let folder = pair.in_source("z/Arbeiten/a.jpg", b"1");
+		pair.alias_in_source("to-folder", folder.parent().unwrap());
+		pair.alias_in_source("z/to-file", &folder);
+
+		let report = pair.sync();
+
+		assert_eq!((report.copied, report.failed.len()), (3, 0));
+		assert_eq!(
+			Pair::original(&pair.target.join("to-folder")),
+			Some(Pair::real(pair.target.join("z/Arbeiten")))
+		);
+		assert_eq!(
+			Pair::original(&pair.target.join("z/to-file")),
+			Some(Pair::real(pair.target.join("z/Arbeiten/a.jpg")))
+		);
+	}
+
+	#[test]
+	fn an_alias_pointing_outside_the_source_keeps_pointing_there() {
+		let pair = Pair::new();
+		let elsewhere = Pair::write(&pair.beside("elsewhere"), "a.jpg", b"1");
+		pair.alias_in_source("alias", &elsewhere);
+
+		pair.sync();
+
+		assert_eq!(
+			Pair::original(&pair.target.join("alias")),
+			Some(Pair::real(elsewhere))
+		);
+	}
+
+	#[test]
+	fn an_alias_whose_original_was_left_out_is_copied_as_it_is() {
+		let pair = Pair::new();
+		let original = pair.in_source("Arbeiten/a.jpg", b"1");
+		pair.alias_in_source("alias", &original);
+		let mut diff = pair.compare(Mode::Quick);
+
+		diff.findings[0].selected = false;
+		let report = diff.sync(Watch::idle()).unwrap();
+
+		assert_eq!((report.copied, report.failed.len()), (1, 0));
+		assert_eq!(Pair::files(&pair.target), ["alias"]);
+		assert_eq!(
+			Pair::original(&pair.target.join("alias")),
+			Some(Pair::real(original))
+		);
+	}
+
+	#[test]
+	fn an_alias_to_something_that_is_gone_is_copied_as_it_is() {
+		let pair = Pair::new();
+		let original = pair.in_source("a.jpg", b"1");
+		pair.alias_in_source("alias", &original);
+		fs::remove_file(original).unwrap();
+
+		pair.sync();
+
+		assert_eq!(Pair::original(&pair.target.join("alias")), None);
+	}
+
+	#[test]
+	fn an_alias_that_arrived_as_plain_bytes_is_made_an_alias_again() {
+		let pair = Pair::new();
+		let original = pair.in_source("a.jpg", b"1");
+		let alias = pair.alias_in_source("alias", &original);
+		pair.in_target("a.jpg", b"1");
+		pair.in_target("alias", &fs::read(alias).unwrap());
+
+		pair.compare(Mode::Thorough).sync(Watch::idle()).unwrap();
+
+		assert_eq!(
+			Pair::original(&pair.target.join("alias")),
+			Some(Pair::real(pair.target.join("a.jpg")))
+		);
+	}
+
+	#[test]
+	fn a_copied_alias_keeps_its_date_and_leaves_no_temporary_files() {
+		let pair = Pair::new();
+		let original = pair.in_source("a.jpg", b"1");
+		let alias = pair.alias_in_source("alias", &original);
+
+		pair.sync();
+
+		assert_eq!(
+			fs::metadata(pair.target.join("alias")).unwrap().modified().unwrap(),
+			fs::metadata(alias).unwrap().modified().unwrap()
+		);
+		assert_eq!(Pair::files(&pair.target), ["a.jpg", "alias"]);
 	}
 
 	#[test]

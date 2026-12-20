@@ -10,7 +10,7 @@ use gpui::{
 
 use super::theme::Theme;
 
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// A large, clearly labelled button. Disabled buttons stay in place, greyed.
 #[derive(IntoElement)]
@@ -190,6 +190,45 @@ impl RenderOnce for Badge {
 			.font_weight(FontWeight::BOLD)
 			.tooltip(move |_, cx| Hint::view(hint.clone(), cx))
 			.child(self.icon)
+	}
+}
+
+/// A small box with a tick in it, or empty. It only shows a choice; taking
+/// the click is up to whatever it sits in.
+#[derive(IntoElement)]
+pub struct Checkbox {
+	checked: bool,
+}
+
+impl Checkbox {
+	/// Width and height, in font sizes.
+	pub const SIZE: f32 = 1.15;
+
+	pub fn new(checked: bool) -> Self {
+		Self { checked }
+	}
+}
+
+impl RenderOnce for Checkbox {
+	fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+		let (fill, border) = match self.checked {
+			true => (Theme::READ, Theme::READ),
+			false => (Theme::SURFACE, Theme::DISABLED_TEXT),
+		};
+		div()
+			.flex_none()
+			.size(rems(Self::SIZE))
+			.flex()
+			.items_center()
+			.justify_center()
+			.rounded_md()
+			.border_2()
+			.border_color(rgb(border))
+			.bg(rgb(fill))
+			.text_sm()
+			.font_weight(FontWeight::BOLD)
+			.text_color(rgb(Theme::SURFACE))
+			.when(self.checked, |checkbox| checkbox.child("✓"))
 	}
 }
 

@@ -342,6 +342,16 @@ impl Screen {
 		}
 	}
 
+	/// Takes one line of the comparison out of the copy, or puts it back.
+	pub(super) fn toggle(&mut self, finding: usize, cx: &mut Context<Self>) {
+		if let Phase::Compared(diff) = &mut self.phase
+			&& let Some(finding) = diff.findings.get_mut(finding)
+		{
+			finding.selected = !finding.selected;
+			cx.notify();
+		}
+	}
+
 	/// Asks whether to copy what the comparison found, and copies on yes.
 	pub(super) fn confirm_copy(
 		&mut self,
@@ -351,11 +361,12 @@ impl Screen {
 		let Phase::Compared(diff) = &self.phase else {
 			return;
 		};
-		let files = diff.to_copy().count();
+		let files = diff.files_to_copy();
 		if files == 0 || self.is_working() {
 			return;
 		}
-		let replaced = diff.count(Change::Different);
+		let replaced =
+			diff.to_copy().filter(|file| file.change == Change::Different).count();
 		let answer = window.prompt(
 			PromptLevel::Info,
 			&self.language.confirm_title(files),
@@ -905,6 +916,90 @@ mod tests {
 			assert_eq!(screen.diff().to_copy().count(), 1);
 		});
 		assert!(!desk.pair.target.join("a.jpg").exists());
+	}
+
+	#[gpui::test]
+	fn a_click_leaves_a_finding_out_and_another_puts_it_back(
+		cx: &mut TestAppContext,
+	) {
+		let desk = Desk::remembering_both();
+		desk.pair.in_source("a.jpg", b"photo");
+		desk.pair.in_source("b.jpg", b"photo");
+		let (screen, cx) = desk.open(cx);
+		screen.update(cx, |screen, cx| screen.compare(Mode::Quick, cx));
+		cx.run_until_parked();
+
+		screen.update(cx, |screen, cx| screen.toggle(0, cx));
+		screen.read_with(cx, |screen, _| {
+			assert_eq!(screen.diff().files_to_copy(), 1);
+		});
+
+		screen.update(cx, |screen, cx| screen.toggle(0, cx));
+		screen.read_with(cx, |screen, _| {
+			assert_eq!(screen.diff().files_to_copy(), 2);
+		});
+	}
+
+	#[gpui::test]
+	fn only_what_is_selected_is_asked_about_and_copied(cx: &mut TestAppContext) {
+		let desk = Desk::remembering_both();
+		desk.pair.in_source("a.jpg", b"photo");
+		desk.pair.in_source("b.jpg", b"new version");
+		desk.pair.in_target("b.jpg", b"old");
+		desk.pair.in_source("Mediathek/c.jpg", b"photo");
+		let (screen, cx) = desk.open(cx);
+		screen.update(cx, |screen, cx| screen.compare(Mode::Quick, cx));
+		cx.run_until_parked();
+
+		// The list reads: Mediathek/, a.jpg, then the different b.jpg.
+		screen.update(cx, |screen, cx| {
+			screen.toggle(0, cx);
+			screen.toggle(2, cx);
+		});
+		screen.update_in(cx, |screen, window, cx| screen.confirm_copy(window, cx));
+
+		let (question, detail) = cx.pending_prompt().unwrap();
+		assert_eq!(question, German.confirm_title(1));
+		assert_eq!(
+			detail,
+			German.confirm_detail(&desk.pair.source, &desk.pair.target, 0),
+			"nothing that gets replaced is selected"
+		);
+		cx.simulate_prompt_answer(German.copy());
+		cx.run_until_parked();
+		assert_eq!(Pair::files(&desk.pair.target), ["a.jpg", "b.jpg"]);
+		assert_eq!(fs::read(desk.pair.target.join("b.jpg")).unwrap(), b"old");
+	}
+
+	#[gpui::test]
+	fn with_everything_left_out_there_is_no_question(cx: &mut TestAppContext) {
+		let desk = Desk::remembering_both();
+		desk.pair.in_source("a.jpg", b"photo");
+		let (screen, cx) = desk.open(cx);
+		screen.update(cx, |screen, cx| screen.compare(Mode::Quick, cx));
+		cx.run_until_parked();
+
+		screen.update(cx, |screen, cx| screen.toggle(0, cx));
+		screen.update_in(cx, |screen, window, cx| screen.confirm_copy(window, cx));
+
+		assert!(!cx.has_pending_prompt());
+	}
+
+	#[gpui::test]
+	fn a_new_comparison_selects_everything_again(cx: &mut TestAppContext) {
+		let desk = Desk::remembering_both();
+		desk.pair.in_source("a.jpg", b"photo");
+		let (screen, cx) = desk.open(cx);
+		screen.update(cx, |screen, cx| screen.compare(Mode::Quick, cx));
+		cx.run_until_parked();
+		screen.update(cx, |screen, cx| screen.toggle(0, cx));
+
+		screen.update(cx, |screen, cx| screen.compare(Mode::Quick, cx));
+		cx.run_until_parked();
+
+		screen.read_with(cx, |screen, _| {
+			assert_eq!(screen.diff().files_to_copy(), 1);
+		});
 	}
 
 	#[gpui::test]

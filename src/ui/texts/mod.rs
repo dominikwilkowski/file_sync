@@ -95,6 +95,8 @@ pub trait Language {
 		all_identical_detail,
 		nothing_missing,
 		nothing_missing_detail,
+		/// On the copy button once every line has been left out.
+		nothing_selected,
 
 		// Copying and errors
 		nothing_deleted,

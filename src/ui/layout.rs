@@ -16,9 +16,9 @@ use super::{
 	texts::{Language, Remaining},
 	theme::Theme,
 	update_offer::UpdateOffer,
-	widgets::{Badge, Button, Hint, ProgressBar, Stat},
+	widgets::{Badge, Button, Checkbox, ClickHandler, Hint, ProgressBar, Stat},
 };
-use crate::engine::{Diff, Error, Extent, Finding, Mode, Side, SyncReport};
+use crate::engine::{Diff, Error, Finding, Mode, Side, SyncReport};
 
 impl Phase {
 	/// What the lane between the two folders shows.
@@ -315,8 +315,6 @@ impl Screen {
 	/// What a comparison found, and the button to act on it. The list gets
 	/// the full height; the numbers and any warnings stand beside it.
 	fn comparison(&self, diff: &Diff, cx: &mut Context<Self>) -> AnyElement {
-		let files = diff.to_copy().count();
-
 		let findings = if diff.findings.is_empty() {
 			Self::verdict(
 				self.language.all_identical(),
@@ -326,19 +324,20 @@ impl Screen {
 			self.differences(diff.findings.len(), cx)
 		};
 
-		let actions = if files > 0 {
+		let actions = if diff.offers_copies() {
+			// Everything may have been left out; the button then stays put.
+			let files = diff.files_to_copy();
+			let label = match files {
+				0 => self.language.nothing_selected().to_owned(),
+				_ => self.language.copy_button(files, diff.bytes_to_copy()),
+			};
 			div()
 				.flex()
 				.flex_wrap()
 				.items_center()
 				.gap_3()
 				.child(
-					Button::new(
-						"copy",
-						self.language.copy_button(files, diff.bytes_to_copy()),
-					)
-					.primary(true)
-					.on_click(
+					Button::new("copy", label).primary(true).enabled(files > 0).on_click(
 						cx.listener(|this, _, window, cx| this.confirm_copy(window, cx)),
 					),
 				)
@@ -382,8 +381,7 @@ impl Screen {
 				self.language.group(status),
 			)
 		});
-		let nothing_to_copy =
-			diff.to_copy().next().is_none() && !diff.findings.is_empty();
+		let nothing_to_copy = !diff.offers_copies() && !diff.findings.is_empty();
 
 		Theme::panel()
 			.id("summary")
@@ -409,18 +407,26 @@ impl Screen {
 			))
 	}
 
-	/// The scrolling list of everything that differs.
+	/// The scrolling list of everything that differs. A click on a line
+	/// that would be copied leaves it out, or takes it back in.
 	fn differences(&self, rows: usize, cx: &mut Context<Self>) -> AnyElement {
 		let list = uniform_list(
 			"differences",
 			rows,
-			cx.processor(|this, range: Range<usize>, _, _| {
+			cx.processor(|this, range: Range<usize>, _, cx| {
 				let Phase::Compared(diff) = &this.phase else {
 					return Vec::new();
 				};
 				let visible = diff.findings.get(range.clone()).unwrap_or_default();
 				let language = this.language;
-				range.zip(visible).map(|row| FindingRow::new(row, language)).collect()
+				range
+					.zip(visible)
+					.map(|(index, finding)| {
+						let toggle =
+							cx.listener(move |this, _, _, cx| this.toggle(index, cx));
+						FindingRow::new(index, finding, language, Box::new(toggle))
+					})
+					.collect()
 			}),
 		);
 		Theme::panel()
@@ -573,17 +579,26 @@ struct FindingRow {
 	/// What the status sign stands for.
 	legend: SharedString,
 	size: SharedString,
+	/// Whether a copy includes this line. `None` when there is nothing to
+	/// copy, because the line is about the target alone.
+	selected: Option<bool>,
+	toggle: ClickHandler,
 }
 
 impl FindingRow {
-	fn new((index, finding): (usize, &Finding), language: &dyn Language) -> Self {
-		let (path, hint, contents) = match finding.extent {
-			Extent::File => (finding.path.clone(), finding.path.clone(), None),
-			Extent::Folder { files } => {
-				let path = format!("{}/", finding.path);
-				let hint = format!("{path} ({})", language.whole_folder(files));
-				(path, hint, Some(language.files(files)))
-			},
+	fn new(
+		index: usize,
+		finding: &Finding,
+		language: &dyn Language,
+		toggle: ClickHandler,
+	) -> Self {
+		let files = finding.files.len();
+		let (path, hint, contents) = if finding.whole_folder {
+			let path = format!("{}/", finding.path);
+			let hint = format!("{path} ({})", language.whole_folder(files));
+			(path, hint, Some(language.files(files)))
+		} else {
+			(finding.path.clone(), finding.path.clone(), None)
 		};
 		let status = Status::Changed(finding.change);
 		Self {
@@ -594,6 +609,8 @@ impl FindingRow {
 			status,
 			legend: language.status(status).into(),
 			size: language.size(finding.size).into(),
+			selected: finding.change.is_copied().then_some(finding.selected),
+			toggle,
 		}
 	}
 }
@@ -601,13 +618,15 @@ impl FindingRow {
 impl RenderOnce for FindingRow {
 	fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
 		let hint = self.hint;
-		div()
-			.w_full()
+		let toggle = self.toggle;
+		// What is left out of the copy steps back; its box stays clear.
+		let line = div()
+			.flex_1()
+			.min_w_0()
 			.flex()
 			.items_center()
 			.gap_2()
-			.px_3()
-			.h(rems(1.9))
+			.when(self.selected == Some(false), |line| line.opacity(0.45))
 			.child(Badge::new(
 				("status", self.index),
 				Theme::icon(self.status),
@@ -644,7 +663,26 @@ impl RenderOnce for FindingRow {
 					.text_right()
 					.text_color(rgb(Theme::MUTED))
 					.child(self.size),
-			)
+			);
+
+		div()
+			.id(("finding", self.index))
+			.w_full()
+			.flex()
+			.items_center()
+			.gap_2()
+			.px_3()
+			.h(rems(1.9))
+			.map(|row| match self.selected {
+				Some(selected) => row
+					.cursor_pointer()
+					.hover(|style| style.bg(rgb(Theme::BACKGROUND)))
+					.on_click(move |event, window, cx| toggle(event, window, cx))
+					.child(Checkbox::new(selected)),
+				// Keeps the signs of all lines in one column.
+				None => row.child(div().flex_none().size(rems(Checkbox::SIZE))),
+			})
+			.child(line)
 	}
 }
 
@@ -673,8 +711,10 @@ mod tests {
 			Self {
 				path: "a.jpg".into(),
 				change: Change::MissingInTarget,
-				extent: Extent::File,
+				whole_folder: false,
 				size: 1,
+				files: Vec::new(),
+				selected: true,
 			}
 		}
 	}

@@ -23,9 +23,7 @@ use super::{
 	update_center::{UpdateCenter, UpdateState},
 };
 use crate::{
-	engine::{
-		Change, Diff, DiffEntry, Error, Extent, Finding, SyncReport, Transfer,
-	},
+	engine::{Change, Diff, DiffEntry, Error, Finding, SyncReport, Transfer},
 	update::{Error as UpdateError, Version},
 };
 
@@ -89,6 +87,8 @@ enum Scene {
 	Verifying,
 	Copying,
 	Differences,
+	SomeLeftOut,
+	AllLeftOut,
 	Identical,
 	NothingMissing,
 	Copied,
@@ -97,7 +97,7 @@ enum Scene {
 }
 
 impl Scene {
-	const ALL: [Self; 13] = [
+	const ALL: [Self; 15] = [
 		Self::NothingChosen,
 		Self::DriveMissing,
 		Self::Ready,
@@ -106,6 +106,8 @@ impl Scene {
 		Self::Verifying,
 		Self::Copying,
 		Self::Differences,
+		Self::SomeLeftOut,
+		Self::AllLeftOut,
 		Self::Identical,
 		Self::NothingMissing,
 		Self::Copied,
@@ -169,6 +171,20 @@ impl Scene {
 				diff.problems.push(Self::unreadable("2016/Steuer"));
 				Phase::Compared(diff)
 			},
+			Self::SomeLeftOut => {
+				let mut diff = Self::diff(506_776, 2, 5);
+				for left_out in [0, 3, 5] {
+					diff.findings[left_out].selected = false;
+				}
+				Phase::Compared(diff)
+			},
+			Self::AllLeftOut => {
+				let mut diff = Self::diff(34, 0, 5);
+				for finding in &mut diff.findings {
+					finding.selected = false;
+				}
+				Phase::Compared(diff)
+			},
 			Self::Identical => Phase::Compared(Self::diff(0, 0, 0)),
 			Self::NothingMissing => Phase::Compared(Self::diff(0, 0, 5)),
 			Self::Copied => Phase::Copied(SyncReport {
@@ -210,21 +226,23 @@ impl Scene {
 	/// A comparison with the given number of files in each group. Most of
 	/// what is missing lies in two folders the target lacks entirely.
 	fn diff(missing: usize, different: usize, only_in_target: usize) -> Diff {
-		let files = |change, count: usize| {
-			(0..count).map(move |photo| DiffEntry {
-				path: format!("{photo}.jpg"),
+		let finding =
+			|path: &str, change, whole_folder, files: usize, size| Finding {
+				path: path.into(),
 				change,
-				size: 250_000,
-				source_file: PathBuf::from(Self::SOURCE),
-				target_file: PathBuf::from(Self::TARGET),
-			})
-		};
-		let finding = |path: &str, change, extent, size| Finding {
-			path: path.into(),
-			change,
-			extent,
-			size,
-		};
+				whole_folder,
+				size,
+				files: (0..files)
+					.map(|photo| DiffEntry {
+						path: format!("{photo}.jpg"),
+						change,
+						size: size / files as u64,
+						source_file: PathBuf::from(Self::SOURCE),
+						target_file: PathBuf::from(Self::TARGET),
+					})
+					.collect(),
+				selected: true,
+			};
 
 		let single = missing.min(3);
 		let small = (missing - single).min(31);
@@ -235,7 +253,8 @@ impl Scene {
 				"2018/Hochzeit Anna und Tom/Vom Fotografen/Bearbeitet in voller \
 				 Auflösung/Standesamt und Empfang",
 				Change::MissingInTarget,
-				Extent::Folder { files: large },
+				true,
+				large,
 				large as u64 * 250_000,
 			));
 		}
@@ -243,7 +262,8 @@ impl Scene {
 			findings.push(finding(
 				"2019/Urlaub Müller",
 				Change::MissingInTarget,
-				Extent::Folder { files: small },
+				true,
+				small,
 				small as u64 * 2_900_000,
 			));
 		}
@@ -251,7 +271,8 @@ impl Scene {
 			findings.push(finding(
 				&format!("2021/Oma/IMG_{:04}.jpg", 440 + photo),
 				Change::MissingInTarget,
-				Extent::File,
+				false,
+				1,
 				2_900_000 + photo as u64 * 173_000,
 			));
 		}
@@ -259,7 +280,8 @@ impl Scene {
 			findings.push(finding(
 				&format!("2021/Garten/IMG_{:04}.jpg", 12 + photo),
 				Change::Different,
-				Extent::File,
+				false,
+				1,
 				5_100_000,
 			));
 		}
@@ -267,9 +289,8 @@ impl Scene {
 			findings.push(finding(
 				"alt/Scans",
 				Change::OnlyInTarget,
-				Extent::Folder {
-					files: only_in_target,
-				},
+				true,
+				only_in_target,
 				only_in_target as u64 * 1_000_000,
 			));
 		}
@@ -277,10 +298,6 @@ impl Scene {
 		Diff {
 			source: Self::SOURCE.into(),
 			target: Self::TARGET.into(),
-			entries: files(Change::MissingInTarget, missing)
-				.chain(files(Change::Different, different))
-				.chain(files(Change::OnlyInTarget, only_in_target))
-				.collect(),
 			findings,
 			identical: 30_688,
 			source_files: 30_688 + missing + different,

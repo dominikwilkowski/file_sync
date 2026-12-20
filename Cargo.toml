@@ -35,6 +35,15 @@ NSDownloadsFolderUsageDescription = "file_sync vergleicht und kopiert Dateien in
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
 directories = "6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+	"std",
+	"NSArray",
+	"NSData",
+	"NSError",
+	"NSString",
+	"NSURL",
+] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sys-locale = "0.3"

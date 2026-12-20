@@ -7,7 +7,9 @@ use std::{
 use tempfile::{TempDir, tempdir};
 use walkdir::WalkDir;
 
-use crate::engine::{Diff, Error, Listing, Mode, Side, SyncReport, Watch};
+use crate::engine::{
+	Diff, Error, Listing, Mode, Side, SyncReport, Watch, alias::Alias,
+};
 
 /// A source and a target folder next to each other in a temporary place.
 pub struct Pair {
@@ -47,6 +49,26 @@ impl Pair {
 	pub fn in_both(&self, relative: &str, content: &[u8]) {
 		self.in_source(relative, content);
 		self.in_target(relative, content);
+	}
+
+	/// Makes a Finder alias in the source that points at `original`, dated
+	/// like the files.
+	pub fn alias_in_source(&self, relative: &str, original: &Path) -> PathBuf {
+		let alias = self.source.join(relative);
+		Alias::to(original).unwrap().write(&alias).unwrap();
+		Self::set_modified(&alias, 1_000);
+		alias
+	}
+
+	/// What the Finder alias at `file` points at. `None` says that it is an
+	/// alias to nothing that is there; a file that is no alias fails.
+	pub fn original(file: &Path) -> Option<PathBuf> {
+		Alias::open(file).expect("a Finder alias").original
+	}
+
+	/// The path as the system spells it, which is how aliases report it.
+	pub fn real(path: PathBuf) -> PathBuf {
+		path.canonicalize().unwrap()
 	}
 
 	/// Lists the source folder.

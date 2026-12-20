@@ -63,6 +63,7 @@ impl Language for German {
 		nothing_missing: "Im Ziel fehlt nichts",
 		nothing_missing_detail: "Alle Dateien der Quelle sind im Ziel vorhanden. \
 			Das Ziel enthält zusätzliche Dateien, die unverändert bleiben.",
+		nothing_selected: "Nichts zum Kopieren ausgewählt",
 
 		// Copying and errors
 		nothing_deleted: "Im Ziel wurde nichts gelöscht.",

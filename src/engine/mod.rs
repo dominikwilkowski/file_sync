@@ -1,5 +1,6 @@
 //! Scanning, comparing and copying. No UI, no user-facing text.
 
+mod alias;
 mod compare;
 mod error;
 mod ignore;
@@ -13,7 +14,7 @@ pub(crate) mod tests;
 // Only the screenshot tool builds a comparison by hand.
 #[cfg(feature = "preview")]
 pub use compare::DiffEntry;
-pub use compare::{Change, Diff, Extent, Finding, Mode};
+pub use compare::{Change, Diff, Finding, Mode};
 pub use error::Error;
 pub use ignore::SystemFiles;
 pub use progress::{Progress, Side, Transfer, Watch};

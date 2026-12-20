@@ -63,6 +63,7 @@ impl Language for English {
 		nothing_missing: "Nothing is missing in the target",
 		nothing_missing_detail: "Every file of the source is in the target. The \
 			target holds additional files, which stay as they are.",
+		nothing_selected: "Nothing selected to copy",
 
 		// Copying and errors
 		nothing_deleted: "Nothing was deleted in the target.",
