@@ -1,6 +1,6 @@
 [package]
 name = "file_sync"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2024"
 description = "Compare two folders and copy what is missing from one to the other"
 repository = "https://github.com/dominikwilkowski/file_sync"
