@@ -6,7 +6,7 @@ use std::{
 
 use tempfile::{TempDir, tempdir};
 
-use crate::update::Release;
+use crate::update::GitHub;
 
 /// A small but real app bundle named like this app, signed ad hoc, in a
 /// folder of its own that stands in for `/Applications`.
@@ -62,7 +62,7 @@ impl FakeApp {
 
 	/// Zips the app the way a release does and returns the archive.
 	pub fn zipped(&self) -> PathBuf {
-		let archive = self.keep.path().join(Release::ARCHIVE);
+		let archive = self.keep.path().join(GitHub::ARCHIVE);
 		let zipped = Command::new("/usr/bin/ditto")
 			.args(["-c", "-k", "--keepParent"])
 			.arg(&self.bundle)

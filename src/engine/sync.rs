@@ -2,10 +2,11 @@ use std::{
 	fs::{self, File},
 	io::{self, Read, Write},
 	path::{Path, PathBuf},
-	sync::atomic::{AtomicBool, Ordering},
 };
 
-use super::{CHUNK_SIZE, Diff, Error, Progress, Report, SystemFiles};
+use super::{
+	CHUNK_SIZE, Diff, Error, Progress, SystemFiles, Watch, progress::Tally,
+};
 
 /// What a sync did.
 #[derive(Debug, Default)]
@@ -21,17 +22,16 @@ impl Diff {
 	/// target.
 	///
 	/// Reads only from the source and never deletes anything in the target.
-	pub fn sync(
-		&self,
-		cancel: &AtomicBool,
-		report: Report,
-	) -> Result<SyncReport, Error> {
-		let total = self.to_copy().count();
-		let bytes_total = self.bytes_to_copy();
+	pub fn sync(&self, watch: Watch) -> Result<SyncReport, Error> {
 		let mut outcome = SyncReport::default();
-		let mut bytes_before = 0;
+		let mut tally = Tally::new(
+			watch,
+			Progress::Copying,
+			self.to_copy().count(),
+			self.bytes_to_copy(),
+		);
 
-		for (done, entry) in self.to_copy().enumerate() {
+		for entry in self.to_copy() {
 			// A drive that went away must stop the run, and must never be
 			// replaced by a freshly created local folder of the same name.
 			for root in [&self.source, &self.target] {
@@ -40,26 +40,13 @@ impl Diff {
 				}
 			}
 
-			let progress = |done, bytes_done| Progress::Copying {
-				done,
-				total,
-				bytes_done,
-				bytes_total,
-				folder: entry.folder().to_owned(),
-			};
-			report(progress(done, bytes_before));
-
-			let copy = FileCopy {
+			tally.begin(entry.folder());
+			let copied = FileCopy {
 				from: &entry.source_file,
 				to: &entry.target_file,
-			};
-			let mut bytes_written = 0;
-			let copied = copy.run(cancel, &mut |bytes| {
-				bytes_written += bytes;
-				report(progress(done, bytes_before + bytes_written));
-			});
-			bytes_before += entry.size;
-			report(progress(done + 1, bytes_before));
+			}
+			.run(&mut tally);
+			tally.end(entry.size);
 
 			match copied {
 				Ok(bytes) => {
@@ -86,13 +73,9 @@ struct FileCopy<'a> {
 
 impl FileCopy<'_> {
 	/// Copies the file and returns the number of bytes written.
-	fn run(
-		&self,
-		cancel: &AtomicBool,
-		on_progress: &mut dyn FnMut(u64),
-	) -> Result<u64, Error> {
+	fn run(&self, tally: &mut Tally) -> Result<u64, Error> {
 		let partial = self.partial();
-		let copied = self.write(&partial, cancel, on_progress).and_then(|bytes| {
+		let copied = self.write(&partial, tally).and_then(|bytes| {
 			fs::rename(&partial, self.to)
 				.map(|()| bytes)
 				.map_err(Error::write(self.to))
@@ -113,12 +96,7 @@ impl FileCopy<'_> {
 
 	/// Writes the source's bytes and modification date to `partial`.
 	/// Failures name the real destination, which is what the user knows.
-	fn write(
-		&self,
-		partial: &Path,
-		cancel: &AtomicBool,
-		on_progress: &mut dyn FnMut(u64),
-	) -> Result<u64, Error> {
+	fn write(&self, partial: &Path, tally: &mut Tally) -> Result<u64, Error> {
 		// Open the source first so that an unreadable file creates no folders.
 		let mut source = File::open(self.from).map_err(Error::read(self.from))?;
 		let modified = source
@@ -134,9 +112,7 @@ impl FileCopy<'_> {
 		let mut bytes = 0;
 
 		loop {
-			if cancel.load(Ordering::Relaxed) {
-				return Err(Error::Cancelled);
-			}
+			tally.watch.proceed()?;
 			let read = match source.read(&mut chunk) {
 				Ok(0) => break,
 				Ok(read) => read,
@@ -145,7 +121,7 @@ impl FileCopy<'_> {
 			};
 			target.write_all(&chunk[..read]).map_err(Error::write(self.to))?;
 			bytes += read as u64;
-			on_progress(read as u64);
+			tally.add(read as u64);
 		}
 
 		// Close before dating the file: some network file systems stamp the
@@ -162,11 +138,14 @@ impl FileCopy<'_> {
 
 #[cfg(test)]
 mod tests {
-	use std::os::unix::fs::PermissionsExt;
+	use std::{
+		os::unix::fs::PermissionsExt,
+		sync::atomic::{AtomicBool, Ordering},
+	};
 
 	use super::*;
 	use crate::engine::{
-		Mode,
+		Mode, Transfer,
 		tests::{Pair, Recorder},
 	};
 
@@ -281,7 +260,7 @@ mod tests {
 		fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000))
 			.unwrap();
 
-		let report = diff.sync(&AtomicBool::new(false), &Recorder::ignore).unwrap();
+		let report = diff.sync(Watch::idle()).unwrap();
 
 		assert!(matches!(
 			&report.failed[..],
@@ -307,7 +286,7 @@ mod tests {
 		let diff = pair.compare(Mode::Quick);
 		fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
 
-		let report = diff.sync(&AtomicBool::new(false), &Recorder::ignore).unwrap();
+		let report = diff.sync(Watch::idle()).unwrap();
 		fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
 
 		let blocked = pair.target.join("gesperrt/a.jpg");
@@ -329,7 +308,7 @@ mod tests {
 		let diff = pair.compare(Mode::Quick);
 		fs::remove_dir_all(&pair.target).unwrap();
 
-		let result = diff.sync(&AtomicBool::new(false), &Recorder::ignore);
+		let result = diff.sync(Watch::idle());
 
 		assert!(matches!(
 			result,
@@ -348,7 +327,7 @@ mod tests {
 		let diff = pair.compare(Mode::Quick);
 		fs::remove_dir_all(&pair.source).unwrap();
 
-		let result = diff.sync(&AtomicBool::new(false), &Recorder::ignore);
+		let result = diff.sync(Watch::idle());
 
 		assert!(matches!(
 			result,
@@ -361,8 +340,7 @@ mod tests {
 		let pair = Pair::new();
 		pair.in_source("a.jpg", b"1");
 
-		let result =
-			pair.compare(Mode::Quick).sync(&AtomicBool::new(true), &Recorder::ignore);
+		let result = pair.compare(Mode::Quick).sync(Watch::stopped());
 
 		assert!(matches!(result, Err(Error::Cancelled)));
 		assert!(Pair::files(&pair.target).is_empty());
@@ -377,12 +355,11 @@ mod tests {
 		let diff = pair.compare(Mode::Quick);
 		let cancel = AtomicBool::new(false);
 
-		let result = diff.sync(&cancel, &|progress| {
-			if matches!(progress, Progress::Copying { bytes_done, .. } if bytes_done > 0)
-			{
+		let result = diff.sync(Watch::new(&cancel, &|progress| {
+			if matches!(progress, Progress::Copying(copy) if copy.bytes_done > 0) {
 				cancel.store(true, Ordering::Relaxed);
 			}
-		});
+		}));
 
 		assert!(matches!(result, Err(Error::Cancelled)));
 		assert_eq!(fs::read(pair.target.join("big.mov")).unwrap(), b"old");
@@ -397,16 +374,18 @@ mod tests {
 
 		pair
 			.compare(Mode::Quick)
-			.sync(&AtomicBool::new(false), &|progress| recorder.record(progress))
+			.sync(Watch::reporting(&|progress| recorder.record(progress)))
 			.unwrap();
 
 		let events = recorder.events();
-		let copying = |done, bytes_done| Progress::Copying {
-			done,
-			total: 1,
-			bytes_done,
-			bytes_total: 4,
-			folder: "2019/Urlaub".into(),
+		let copying = |done, bytes_done| {
+			Progress::Copying(Transfer {
+				done,
+				total: 1,
+				bytes_done,
+				bytes_total: 4,
+				folder: "2019/Urlaub".into(),
+			})
 		};
 		assert_eq!(events.first(), Some(&copying(0, 0)));
 		assert_eq!(events.last(), Some(&copying(1, 4)));

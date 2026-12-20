@@ -1,15 +1,13 @@
 use std::{
 	fs::{self, File},
 	path::{Path, PathBuf},
-	sync::atomic::AtomicBool,
 	time::{Duration, SystemTime},
 };
 
 use tempfile::{TempDir, tempdir};
 use walkdir::WalkDir;
 
-use super::Recorder;
-use crate::engine::{Diff, Error, Listing, Mode, Side, SyncReport};
+use crate::engine::{Diff, Error, Listing, Mode, Side, SyncReport, Watch};
 
 /// A source and a target folder next to each other in a temporary place.
 pub struct Pair {
@@ -53,20 +51,16 @@ impl Pair {
 
 	/// Lists the source folder.
 	pub fn scan(&self) -> Result<Listing, Error> {
-		let cancel = AtomicBool::new(false);
-		Listing::scan(&self.source, Side::Source, &cancel, &Recorder::ignore)
+		Listing::scan(&self.source, Side::Source, Watch::idle())
 	}
 
 	pub fn compare(&self, mode: Mode) -> Diff {
-		let cancel = AtomicBool::new(false);
-		Diff::between(&self.source, &self.target, mode, &cancel, &Recorder::ignore)
-			.unwrap()
+		Diff::between(&self.source, &self.target, mode, Watch::idle()).unwrap()
 	}
 
 	/// Compares quickly and copies what differs.
 	pub fn sync(&self) -> SyncReport {
-		let cancel = AtomicBool::new(false);
-		self.compare(Mode::Quick).sync(&cancel, &Recorder::ignore).unwrap()
+		self.compare(Mode::Quick).sync(Watch::idle()).unwrap()
 	}
 
 	/// Writes `content` to `root/relative`, creating folders on the way,

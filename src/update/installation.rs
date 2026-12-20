@@ -1,5 +1,4 @@
 use std::{
-	ffi::OsStr,
 	fs, io,
 	path::{Path, PathBuf},
 	process::{Command, Output},
@@ -7,45 +6,32 @@ use std::{
 
 use super::{Error, Version};
 
-/// A program that ships with macOS.
-struct Tool {
-	name: &'static str,
-	path: &'static str,
-}
+/// A program that ships with macOS, by its name in `/usr/bin`.
+struct Tool(&'static str);
 
 impl Tool {
-	const CODESIGN: Self = Self {
-		name: "codesign",
-		path: "/usr/bin/codesign",
-	};
-	const DITTO: Self = Self {
-		name: "ditto",
-		path: "/usr/bin/ditto",
-	};
-	const PLUTIL: Self = Self {
-		name: "plutil",
-		path: "/usr/bin/plutil",
-	};
-	const OPEN: Self = Self {
-		name: "open",
-		path: "/usr/bin/open",
-	};
+	const CODESIGN: Self = Self("codesign");
+	const DITTO: Self = Self("ditto");
+	const PLUTIL: Self = Self("plutil");
+	const OPEN: Self = Self("open");
 
-	/// Runs the tool and returns what it printed and how it ended. Only not
-	/// being able to run it at all is an error here.
-	fn run(&self, arguments: &[&OsStr]) -> Result<Output, Error> {
-		Command::new(self.path)
-			.args(arguments)
+	/// Runs the tool with `flags` and then `paths`, and returns what it
+	/// printed and how it ended. Only not being able to run it at all is an
+	/// error here.
+	fn run(&self, flags: &[&str], paths: &[&Path]) -> Result<Output, Error> {
+		Command::new(Path::new("/usr/bin").join(self.0))
+			.args(flags)
+			.args(paths)
 			.output()
-			.map_err(|_| Error::Tool { tool: self.name })
+			.map_err(|_| Error::Tool { tool: self.0 })
 	}
 
 	/// Runs the tool and treats anything but success as an error.
-	fn must(&self, arguments: &[&OsStr]) -> Result<Output, Error> {
-		let output = self.run(arguments)?;
+	fn must(&self, flags: &[&str], paths: &[&Path]) -> Result<Output, Error> {
+		let output = self.run(flags, paths)?;
 		match output.status.success() {
 			true => Ok(output),
-			false => Err(Error::Tool { tool: self.name }),
+			false => Err(Error::Tool { tool: self.0 }),
 		}
 	}
 }
@@ -82,19 +68,11 @@ impl Installation {
 		})
 	}
 
-	pub fn bundle(&self) -> &Path {
-		&self.bundle
-	}
-
 	/// What anything that replaces this app has to satisfy: being signed by
 	/// the same publisher under the same identifier. `None` when the app is
 	/// not signed by a publisher, as a local build is not.
 	pub fn publisher(&self) -> Result<Option<String>, Error> {
-		let described = Tool::CODESIGN.run(&[
-			"-d".as_ref(),
-			"-r-".as_ref(),
-			self.bundle.as_ref(),
-		])?;
+		let described = Tool::CODESIGN.run(&["-d", "-r-"], &[&self.bundle])?;
 		let text = String::from_utf8_lossy(&described.stdout);
 		// A signature made without a certificate only pins the exact build,
 		// which codesign marks with a leading `#`. Nothing but that very
@@ -111,13 +89,8 @@ impl Installation {
 	/// satisfies `requirement`.
 	pub fn meets(candidate: &Path, requirement: &str) -> Result<bool, Error> {
 		let requirement = format!("-R={requirement}");
-		let verified = Tool::CODESIGN.run(&[
-			"--verify".as_ref(),
-			"--deep".as_ref(),
-			"--strict".as_ref(),
-			requirement.as_ref(),
-			candidate.as_ref(),
-		])?;
+		let verified = Tool::CODESIGN
+			.run(&["--verify", "--deep", "--strict", &requirement], &[candidate])?;
 		Ok(verified.status.success())
 	}
 
@@ -125,14 +98,10 @@ impl Installation {
 	pub fn version_of(app: &Path) -> Option<Version> {
 		let info = app.join("Contents/Info.plist");
 		let read = Tool::PLUTIL
-			.must(&[
-				"-extract".as_ref(),
-				"CFBundleShortVersionString".as_ref(),
-				"raw".as_ref(),
-				"-o".as_ref(),
-				"-".as_ref(),
-				info.as_ref(),
-			])
+			.must(
+				&["-extract", "CFBundleShortVersionString", "raw", "-o", "-"],
+				&[&info],
+			)
 			.ok()?;
 		Version::parse(String::from_utf8_lossy(&read.stdout).trim())
 	}
@@ -150,11 +119,11 @@ impl Installation {
 		let staging = self.staging();
 		match fs::remove_dir_all(&staging) {
 			Err(error) if error.kind() != io::ErrorKind::NotFound => {
-				return Err(Error::write(&staging)(error));
+				return Err(Error::write(error));
 			},
 			_ => {},
 		}
-		fs::create_dir_all(&staging).map_err(Error::write(&staging))?;
+		fs::create_dir_all(&staging).map_err(Error::write)?;
 		Ok(staging)
 	}
 
@@ -168,12 +137,7 @@ impl Installation {
 	/// that was in it.
 	pub fn unpack(&self, archive: &Path) -> Result<PathBuf, Error> {
 		let unpacked = self.staging().join(Self::UNPACKED);
-		Tool::DITTO.must(&[
-			"-x".as_ref(),
-			"-k".as_ref(),
-			archive.as_ref(),
-			unpacked.as_ref(),
-		])?;
+		Tool::DITTO.must(&["-x", "-k"], &[archive, &unpacked])?;
 		let app = unpacked.join(self.bundle.file_name().unwrap_or_default());
 		match app.is_dir() {
 			true => Ok(app),
@@ -186,16 +150,16 @@ impl Installation {
 	/// exchange fails half way, the old app is put back.
 	pub fn replace_with(&self, candidate: &Path) -> Result<(), Error> {
 		let replaced = self.staging().join(Self::REPLACED);
-		fs::rename(&self.bundle, &replaced).map_err(Error::write(&self.bundle))?;
+		fs::rename(&self.bundle, &replaced).map_err(Error::write)?;
 		fs::rename(candidate, &self.bundle).map_err(|source| {
 			let _ = fs::rename(&replaced, &self.bundle);
-			Error::write(&self.bundle)(source)
+			Error::write(source)
 		})
 	}
 
 	/// Starts the app at this place as a new process.
 	pub fn relaunch(&self) -> Result<(), Error> {
-		Tool::OPEN.must(&["-n".as_ref(), self.bundle.as_ref()])?;
+		Tool::OPEN.must(&["-n"], &[&self.bundle])?;
 		Ok(())
 	}
 }
@@ -230,7 +194,7 @@ mod tests {
 			Path::new("/Applications/file_sync.app/Contents/MacOS/file_sync");
 
 		assert_eq!(
-			Installation::containing(executable).unwrap().bundle(),
+			Installation::containing(executable).unwrap().bundle,
 			Path::new("/Applications/file_sync.app")
 		);
 	}

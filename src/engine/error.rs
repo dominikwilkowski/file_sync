@@ -5,34 +5,15 @@ use std::{
 
 /// Everything that can go wrong in the engine.
 ///
-/// The messages here are for logs and tests. Text for people is produced by
-/// the UI, which translates each variant.
-#[derive(Debug, thiserror::Error)]
+/// There is no text for people in here: the UI words each variant in the
+/// user's language.
+#[derive(Debug)]
 pub enum Error {
-	#[error("folder is not available: {}", path.display())]
 	FolderUnavailable { path: PathBuf },
-
-	#[error("source and target are the same folder")]
 	SameFolder,
-
-	#[error("one folder lies inside the other")]
 	NestedFolders,
-
-	#[error("cannot read {}", path.display())]
-	Read {
-		path: PathBuf,
-		#[source]
-		source: io::Error,
-	},
-
-	#[error("cannot write {}", path.display())]
-	Write {
-		path: PathBuf,
-		#[source]
-		source: io::Error,
-	},
-
-	#[error("cancelled")]
+	Read { path: PathBuf, source: io::Error },
+	Write { path: PathBuf, source: io::Error },
 	Cancelled,
 }
 

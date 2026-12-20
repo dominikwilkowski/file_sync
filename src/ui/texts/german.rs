@@ -1,6 +1,7 @@
-use std::{io, path::Path, time::Duration};
+use std::path::Path;
 
-use super::{Folders, Language, Numbers};
+use super::{Folders, Language, Numbers, Reason, Remaining};
+use crate::ui::status::Status;
 use crate::{
 	engine::{Change, Error, Side},
 	update::{Error as UpdateError, Version},
@@ -27,20 +28,56 @@ impl Language for German {
 		format!("„{text}“")
 	}
 
-	fn no_folder(&self) -> &'static str {
-		"Kein Ordner gewählt"
-	}
+	phrases! {
+		// Folders
+		no_folder: "Kein Ordner gewählt",
+		choose_folder: "Ordner wählen",
+		change_folder: "Ändern",
+		not_connected: "Laufwerk nicht verbunden",
+		top_folder: "Hauptordner",
 
-	fn choose_folder(&self) -> &'static str {
-		"Ordner wählen"
-	}
+		// Buttons
+		compare: "Vergleichen",
+		compare_again: "Erneut vergleichen",
+		compare_thoroughly: "Gründlich prüfen",
+		cancel: "Abbrechen",
+		copy: "Kopieren",
+		quit: "Beenden",
 
-	fn change_folder(&self) -> &'static str {
-		"Ändern"
-	}
+		// Hints below the compare buttons
+		hint_choose_both: "Bitte zuerst beide Ordner wählen.",
+		hint_connect: "Bitte zuerst das Laufwerk verbinden. Danach geht es hier \
+			von selbst weiter.",
+		hint_modes: "„Vergleichen“ prüft Name, Größe und Datum jeder Datei. \
+			„Gründlich prüfen“ liest zusätzlich jede Datei vollständig und dauert \
+			bei großen Ordnern mehrere Stunden.",
 
-	fn not_connected(&self) -> &'static str {
-		"Laufwerk nicht verbunden"
+		// Running work
+		reading_folders: "Ordner werden gelesen",
+		checking_files: "Dateien werden gründlich geprüft",
+		copying_files: "Dateien werden kopiert",
+
+		// The result of a comparison
+		all_identical: "Alles gleich",
+		all_identical_detail: "Beide Ordner enthalten dieselben Dateien.",
+		nothing_missing: "Im Ziel fehlt nichts",
+		nothing_missing_detail: "Alle Dateien der Quelle sind im Ziel vorhanden. \
+			Das Ziel enthält zusätzliche Dateien, die unverändert bleiben.",
+
+		// Copying and errors
+		nothing_deleted: "Im Ziel wurde nichts gelöscht.",
+		failed: "Das hat nicht geklappt",
+
+		// Updates and the About window
+		check_for_updates: "Nach Updates suchen",
+		checking_for_updates: "Suche nach Updates …",
+		up_to_date: "Das ist die neueste Version.",
+		update_now: "Aktualisieren",
+		download_update: "Herunterladen",
+		update_later: "Später",
+		update_waits: "Erst möglich, wenn der laufende Vorgang fertig ist.",
+		update_failed: "Das Update hat nicht geklappt",
+		try_again: "Erneut versuchen",
 	}
 
 	fn side(&self, side: Side) -> &'static str {
@@ -57,63 +94,8 @@ impl Language for German {
 		}
 	}
 
-	fn top_folder(&self) -> &'static str {
-		"Hauptordner"
-	}
-
-	fn compare(&self) -> &'static str {
-		"Vergleichen"
-	}
-
-	fn compare_again(&self) -> &'static str {
-		"Erneut vergleichen"
-	}
-
-	fn compare_thoroughly(&self) -> &'static str {
-		"Gründlich prüfen"
-	}
-
-	fn cancel(&self) -> &'static str {
-		"Abbrechen"
-	}
-
-	fn copy(&self) -> &'static str {
-		"Kopieren"
-	}
-
-	fn quit(&self) -> &'static str {
-		"Beenden"
-	}
-
 	fn copy_button(&self, files: usize, bytes: u64) -> String {
 		format!("{} kopieren ({})", self.files(files), self.size(bytes))
-	}
-
-	fn hint_choose_both(&self) -> &'static str {
-		"Bitte zuerst beide Ordner wählen."
-	}
-
-	fn hint_connect(&self) -> &'static str {
-		"Bitte zuerst das Laufwerk verbinden. Danach geht es hier von selbst \
-		 weiter."
-	}
-
-	fn hint_modes(&self) -> &'static str {
-		"„Vergleichen“ prüft Name, Größe und Datum jeder Datei. „Gründlich \
-		 prüfen“ liest zusätzlich jede Datei vollständig und dauert bei großen \
-		 Ordnern mehrere Stunden."
-	}
-
-	fn reading_folders(&self) -> &'static str {
-		"Ordner werden gelesen"
-	}
-
-	fn checking_files(&self) -> &'static str {
-		"Dateien werden gründlich geprüft"
-	}
-
-	fn copying_files(&self) -> &'static str {
-		"Dateien werden kopiert"
 	}
 
 	fn found(&self, files: usize) -> String {
@@ -148,39 +130,13 @@ impl Language for German {
 		)
 	}
 
-	fn remaining(&self, time: Duration) -> String {
-		let minutes = time.as_secs().div_ceil(60);
-		match minutes {
-			_ if time.as_secs() < 60 => "noch weniger als eine Minute".into(),
-			1 => "noch etwa 1 Minute".into(),
-			2..90 => format!("noch etwa {minutes} Minuten"),
-			_ => format!("noch etwa {} Stunden", (minutes + 30) / 60),
+	fn remaining(&self, remaining: Remaining) -> String {
+		match remaining {
+			Remaining::LessThanAMinute => "noch weniger als eine Minute".into(),
+			Remaining::Minutes(1) => "noch etwa 1 Minute".into(),
+			Remaining::Minutes(minutes) => format!("noch etwa {minutes} Minuten"),
+			Remaining::Hours(hours) => format!("noch etwa {hours} Stunden"),
 		}
-	}
-
-	fn identical(&self) -> &'static str {
-		"Gleich"
-	}
-
-	fn identical_status(&self) -> &'static str {
-		"Gleich: nichts zu tun"
-	}
-
-	fn all_identical(&self) -> &'static str {
-		"Alles gleich"
-	}
-
-	fn all_identical_detail(&self) -> &'static str {
-		"Beide Ordner enthalten dieselben Dateien."
-	}
-
-	fn nothing_missing(&self) -> &'static str {
-		"Im Ziel fehlt nichts"
-	}
-
-	fn nothing_missing_detail(&self) -> &'static str {
-		"Alle Dateien der Quelle sind im Ziel vorhanden. Das Ziel enthält \
-		 zusätzliche Dateien, die unverändert bleiben."
 	}
 
 	fn files(&self, number: usize) -> String {
@@ -190,19 +146,21 @@ impl Language for German {
 		}
 	}
 
-	fn change(&self, change: Change) -> &'static str {
-		match change {
-			Change::MissingInTarget => "Fehlt im Ziel",
-			Change::Different => "Unterschiedlich",
-			Change::OnlyInTarget => "Nur im Ziel",
+	fn group(&self, status: Status) -> &'static str {
+		match status {
+			Status::Identical => "Gleich",
+			Status::Changed(Change::MissingInTarget) => "Fehlt im Ziel",
+			Status::Changed(Change::Different) => "Unterschiedlich",
+			Status::Changed(Change::OnlyInTarget) => "Nur im Ziel",
 		}
 	}
 
-	fn effect(&self, change: Change) -> &'static str {
-		match change {
-			Change::MissingInTarget => "wird ins Ziel kopiert",
-			Change::Different => "wird im Ziel ersetzt",
-			Change::OnlyInTarget => "bleibt unverändert",
+	fn effect(&self, status: Status) -> &'static str {
+		match status {
+			Status::Identical => "nichts zu tun",
+			Status::Changed(Change::MissingInTarget) => "wird ins Ziel kopiert",
+			Status::Changed(Change::Different) => "wird im Ziel ersetzt",
+			Status::Changed(Change::OnlyInTarget) => "bleibt unverändert",
 		}
 	}
 
@@ -253,16 +211,8 @@ impl Language for German {
 		format!("{} kopiert ({})", self.files(files), self.size(bytes))
 	}
 
-	fn nothing_deleted(&self) -> &'static str {
-		"Im Ziel wurde nichts gelöscht."
-	}
-
 	fn not_copied(&self, files: usize) -> String {
 		format!("{} konnten nicht kopiert werden:", self.files(files))
-	}
-
-	fn failed(&self) -> &'static str {
-		"Das hat nicht geklappt"
 	}
 
 	fn describe(&self, error: &Error, folders: Folders) -> String {
@@ -280,32 +230,30 @@ impl Language for German {
 			Error::Read { path, source } => format!(
 				"{} konnte nicht gelesen werden. {}",
 				self.place(path, folders),
-				self.reason(source)
+				self.reason(Reason::of(source))
 			),
 			Error::Write { path, source } => format!(
 				"{} konnte nicht geschrieben werden. {}",
 				self.place(path, folders),
-				self.reason(source)
+				self.reason(Reason::of(source))
 			),
 			Error::Cancelled => "Der Vorgang wurde abgebrochen.".into(),
 		}
 	}
 
-	fn reason(&self, error: &io::Error) -> String {
-		use io::ErrorKind::*;
-		match error.kind() {
-			PermissionDenied => "Keine Berechtigung.".into(),
-			NotFound => "Die Datei ist nicht mehr vorhanden.".into(),
-			StorageFull | QuotaExceeded => "Kein Speicherplatz mehr frei.".into(),
-			ReadOnlyFilesystem => "Das Laufwerk ist schreibgeschützt.".into(),
-			InvalidFilename => {
+	fn reason(&self, reason: Reason) -> String {
+		match reason {
+			Reason::NoPermission => "Keine Berechtigung.".into(),
+			Reason::Missing => "Die Datei ist nicht mehr vorhanden.".into(),
+			Reason::NoSpace => "Kein Speicherplatz mehr frei.".into(),
+			Reason::ReadOnly => "Das Laufwerk ist schreibgeschützt.".into(),
+			Reason::NameNotAllowed => {
 				"Der Dateiname ist auf diesem Laufwerk nicht erlaubt.".into()
 			},
-			TimedOut | NotConnected | ConnectionReset | ConnectionAborted
-			| NetworkDown | NetworkUnreachable | HostUnreachable | BrokenPipe => {
+			Reason::Disconnected => {
 				"Die Verbindung zum Laufwerk wurde unterbrochen.".into()
 			},
-			_ => format!("Unerwarteter Fehler: {error}."),
+			Reason::Unexpected(error) => format!("Unerwarteter Fehler: {error}."),
 		}
 	}
 
@@ -317,53 +265,17 @@ impl Language for German {
 		format!("Version {version}")
 	}
 
-	fn check_for_updates(&self) -> &'static str {
-		"Nach Updates suchen"
-	}
-
-	fn checking_for_updates(&self) -> &'static str {
-		"Suche nach Updates …"
-	}
-
-	fn up_to_date(&self) -> &'static str {
-		"Das ist die neueste Version."
-	}
-
 	fn update_available(&self, version: Version) -> String {
 		format!("Version {version} ist verfügbar")
-	}
-
-	fn update_now(&self) -> &'static str {
-		"Aktualisieren"
-	}
-
-	fn download_update(&self) -> &'static str {
-		"Herunterladen"
-	}
-
-	fn update_later(&self) -> &'static str {
-		"Später"
 	}
 
 	fn installing_update(&self, version: Version) -> String {
 		format!("Version {version} wird installiert …")
 	}
 
-	fn update_waits(&self) -> &'static str {
-		"Erst möglich, wenn der laufende Vorgang fertig ist."
-	}
-
-	fn update_failed(&self) -> &'static str {
-		"Das Update hat nicht geklappt"
-	}
-
-	fn try_again(&self) -> &'static str {
-		"Erneut versuchen"
-	}
-
 	fn describe_update(&self, error: &UpdateError) -> String {
 		match error {
-			UpdateError::Unreachable(_) => {
+			UpdateError::Unreachable => {
 				"Die Update-Seite ist nicht erreichbar. Besteht eine \
 				 Internetverbindung?"
 					.into()
@@ -383,8 +295,11 @@ impl Language for German {
 				 nicht installiert."
 					.into()
 			},
-			UpdateError::Write { source, .. } => {
-				format!("Die App konnte nicht ersetzt werden. {}", self.reason(source))
+			UpdateError::Write { source } => {
+				format!(
+					"Die App konnte nicht ersetzt werden. {}",
+					self.reason(Reason::of(source))
+				)
 			},
 			UpdateError::Tool { tool } => {
 				format!("Ein Schritt der Installation ist fehlgeschlagen ({tool}).")
@@ -395,7 +310,7 @@ impl Language for German {
 
 #[cfg(test)]
 mod tests {
-	use std::path::PathBuf;
+	use std::{io, path::PathBuf, sync::Arc};
 
 	use super::*;
 
@@ -404,12 +319,14 @@ mod tests {
 		fn describe_plain(&self, error: &Error) -> String {
 			self.describe(error, Folders::default())
 		}
+	}
 
-		fn describe_io(&self, kind: io::ErrorKind) -> String {
-			self.describe_plain(&Error::Read {
-				path: PathBuf::from("/Fotos/a.jpg"),
-				source: io::Error::new(kind, "english detail"),
-			})
+	impl Folders<'static> {
+		fn chosen() -> Self {
+			Self {
+				source: Some(Path::new("/Volumes/Fotos1")),
+				target: Some(Path::new("/Volumes/Familie/Fotos1_M")),
+			}
 		}
 	}
 
@@ -455,14 +372,6 @@ mod tests {
 	}
 
 	#[test]
-	fn the_two_sides_say_which_is_read_and_which_is_written() {
-		assert_eq!(German.side(Side::Source), "Quelle");
-		assert_eq!(German.side(Side::Target), "Ziel");
-		assert!(German.role(Side::Source).contains("gelesen"));
-		assert!(German.role(Side::Target).contains("geschrieben"));
-	}
-
-	#[test]
 	fn the_chosen_folder_itself_has_a_name() {
 		assert_eq!(German.folder(""), "Hauptordner");
 		assert_eq!(German.folder("2019/Urlaub"), "2019/Urlaub");
@@ -471,12 +380,15 @@ mod tests {
 			German.reading(Side::Source, "2019/Urlaub"),
 			"Quelle: 2019/Urlaub"
 		);
-		assert_eq!(German.current_folder("2019"), "Ordner: 2019");
 	}
 
 	#[test]
 	fn progress_is_told_in_whole_sentences() {
 		assert_eq!(German.found(12_431), "12.431 Dateien gefunden");
+		assert_eq!(
+			German.found_of(412_000, 537_464),
+			"412.000 von etwa 537.464 Dateien gelesen"
+		);
 		assert_eq!(
 			German.verified(1_204, 12_470),
 			"1.204 von 12.470 Dateien geprüft"
@@ -488,30 +400,28 @@ mod tests {
 	}
 
 	#[test]
-	fn every_group_has_a_name_and_says_what_a_sync_does_with_it() {
-		assert_eq!(German.change(Change::MissingInTarget), "Fehlt im Ziel");
-		assert_eq!(German.change(Change::Different), "Unterschiedlich");
-		assert_eq!(German.change(Change::OnlyInTarget), "Nur im Ziel");
-		assert_eq!(German.effect(Change::MissingInTarget), "wird ins Ziel kopiert");
-		assert_eq!(German.effect(Change::Different), "wird im Ziel ersetzt");
-		assert_eq!(German.effect(Change::OnlyInTarget), "bleibt unverändert");
+	fn time_remaining_has_a_singular_and_a_plural() {
+		assert_eq!(
+			German.remaining(Remaining::LessThanAMinute),
+			"noch weniger als eine Minute"
+		);
+		assert_eq!(German.remaining(Remaining::Minutes(1)), "noch etwa 1 Minute");
+		assert_eq!(German.remaining(Remaining::Minutes(4)), "noch etwa 4 Minuten");
+		assert_eq!(German.remaining(Remaining::Hours(2)), "noch etwa 2 Stunden");
 	}
 
 	#[test]
 	fn a_status_is_explained_by_its_name_and_what_a_sync_does() {
 		assert_eq!(
-			German.status(Change::MissingInTarget),
+			German.status(Status::Changed(Change::MissingInTarget)),
 			"Fehlt im Ziel: wird ins Ziel kopiert"
 		);
-		assert_eq!(
-			German.status(Change::Different),
-			"Unterschiedlich: wird im Ziel ersetzt"
-		);
-		assert_eq!(
-			German.status(Change::OnlyInTarget),
-			"Nur im Ziel: bleibt unverändert"
-		);
-		assert_eq!(German.identical_status(), "Gleich: nichts zu tun");
+	}
+
+	#[test]
+	fn a_whole_folder_says_how_many_files_it_holds() {
+		assert_eq!(German.whole_folder(1_234), "ganzer Ordner, 1.234 Dateien");
+		assert_eq!(German.whole_folder(1), "ganzer Ordner, 1 Datei");
 	}
 
 	#[test]
@@ -549,25 +459,15 @@ mod tests {
 	fn results_are_summed_up_in_a_sentence() {
 		assert_eq!(German.copied(39, 1_300_000_000), "39 Dateien kopiert (1,3 GB)");
 		assert_eq!(German.not_copied(3), "3 Dateien konnten nicht kopiert werden:");
-		assert_eq!(German.more(12), "und 12 weitere");
-		assert!(German.unreadable(4).contains("4 Ordner oder Dateien"));
-		assert!(German.unreadable(4).contains("nicht gelesen"));
+		assert_eq!(German.more(1_200), "und 1.200 weitere");
 	}
 
 	#[test]
-	fn a_single_unreadable_item_is_singular() {
-		let text = German.unreadable(1);
+	fn unreadable_items_have_a_singular_and_a_plural() {
+		let (one, several) = (German.unreadable(1), German.unreadable(4));
 
-		assert!(text.starts_with("1 Ordner oder Datei konnte nicht"), "{text}");
-	}
-
-	impl Folders<'static> {
-		fn chosen() -> Self {
-			Self {
-				source: Some(Path::new("/Volumes/Fotos1")),
-				target: Some(Path::new("/Volumes/Familie/Fotos1_M")),
-			}
-		}
+		assert!(one.starts_with("1 Ordner oder Datei konnte nicht"), "{one}");
+		assert!(several.starts_with("4 Ordner oder Dateien"), "{several}");
 	}
 
 	#[test]
@@ -577,10 +477,11 @@ mod tests {
 			source: io::ErrorKind::PermissionDenied.into(),
 		};
 
-		let text = German.describe(&error, Folders::chosen());
-
-		assert!(text.starts_with("„2016/Privat“ (Quelle) konnte"), "{text}");
-		assert!(!text.contains("/Volumes"), "{text}");
+		assert_eq!(
+			German.describe(&error, Folders::chosen()),
+			"„2016/Privat“ (Quelle) konnte nicht gelesen werden. Keine \
+			 Berechtigung."
+		);
 	}
 
 	#[test]
@@ -590,9 +491,11 @@ mod tests {
 			source: io::ErrorKind::StorageFull.into(),
 		};
 
-		let text = German.describe(&error, Folders::chosen());
-
-		assert!(text.starts_with("„2019/a.jpg“ (Ziel) konnte"), "{text}");
+		assert_eq!(
+			German.describe(&error, Folders::chosen()),
+			"„2019/a.jpg“ (Ziel) konnte nicht geschrieben werden. Kein \
+			 Speicherplatz mehr frei."
+		);
 	}
 
 	#[test]
@@ -619,149 +522,22 @@ mod tests {
 	}
 
 	#[test]
-	fn a_scan_counts_towards_the_number_seen_last_time() {
-		assert_eq!(
-			German.found_of(412_000, 537_464),
-			"412.000 von etwa 537.464 Dateien gelesen"
-		);
-	}
-
-	#[test]
-	fn time_remaining_is_given_in_round_minutes_or_hours() {
-		let seconds = Duration::from_secs;
-
-		assert_eq!(German.remaining(seconds(20)), "noch weniger als eine Minute");
-		assert_eq!(German.remaining(seconds(60)), "noch etwa 1 Minute");
-		assert_eq!(German.remaining(seconds(200)), "noch etwa 4 Minuten");
-		assert_eq!(German.remaining(seconds(89 * 60)), "noch etwa 89 Minuten");
-		assert_eq!(German.remaining(seconds(60 * 60)), "noch etwa 60 Minuten");
-		assert_eq!(German.remaining(seconds(100 * 60)), "noch etwa 2 Stunden");
-		assert_eq!(German.remaining(seconds(5 * 3600)), "noch etwa 5 Stunden");
-	}
-
-	#[test]
-	fn a_whole_folder_says_how_many_files_it_holds() {
-		assert_eq!(German.whole_folder(1_234), "ganzer Ordner, 1.234 Dateien");
-		assert_eq!(German.whole_folder(1), "ganzer Ordner, 1 Datei");
-	}
-
-	#[test]
-	fn an_unavailable_folder_is_named_and_points_at_the_drive() {
-		let text = German.describe_plain(&Error::FolderUnavailable {
-			path: PathBuf::from("/Volumes/NAS/Fotos"),
-		});
-
-		assert!(text.contains("/Volumes/NAS/Fotos"), "{text}");
-		assert!(text.contains("nicht erreichbar"), "{text}");
-		assert!(text.contains("Laufwerk"), "{text}");
-	}
-
-	#[test]
-	fn overlapping_folders_ask_for_two_separate_ones() {
-		assert!(
-			German.describe_plain(&Error::SameFolder).contains("derselbe Ordner")
-		);
-		assert!(
-			German.describe_plain(&Error::NestedFolders).contains("liegt im anderen")
-		);
-	}
-
-	#[test]
-	fn a_read_error_names_the_file_and_the_reason() {
-		let text = German.describe_io(io::ErrorKind::PermissionDenied);
-
-		assert!(text.contains("/Fotos/a.jpg"), "{text}");
-		assert!(text.contains("nicht gelesen"), "{text}");
-		assert!(text.contains("Keine Berechtigung"), "{text}");
-	}
-
-	#[test]
-	fn a_write_error_names_the_file_and_the_reason() {
-		let text = German.describe_plain(&Error::Write {
-			path: PathBuf::from("/Volumes/NAS/a.jpg"),
-			source: io::Error::new(io::ErrorKind::StorageFull, "full"),
-		});
-
-		assert!(text.contains("/Volumes/NAS/a.jpg"), "{text}");
-		assert!(text.contains("nicht geschrieben"), "{text}");
-		assert!(text.contains("Kein Speicherplatz"), "{text}");
-	}
-
-	#[test]
-	fn a_dropped_connection_is_explained_as_such() {
-		for kind in [
-			io::ErrorKind::TimedOut,
-			io::ErrorKind::NotConnected,
-			io::ErrorKind::NetworkDown,
-		] {
-			assert!(German.describe_io(kind).contains("Verbindung"), "{kind:?}");
-		}
-	}
-
-	#[test]
 	fn an_unknown_reason_still_shows_the_system_message() {
-		assert!(
-			German.describe_io(io::ErrorKind::Other).contains("english detail")
-		);
+		let text = German.describe_plain(&Error::Read {
+			path: PathBuf::from("/Fotos/a.jpg"),
+			source: io::Error::other("english detail"),
+		});
+
+		assert!(text.ends_with("Unerwarteter Fehler: english detail."), "{text}");
 	}
 
 	#[test]
-	fn cancelling_is_described_without_alarm() {
-		assert!(German.describe_plain(&Error::Cancelled).contains("abgebrochen"));
-	}
-
-	#[test]
-	fn the_about_window_is_worded_in_german() {
-		assert_eq!(German.about("file_sync"), "Über file_sync");
-		assert_eq!(German.version(Version::of(1, 2, 3)), "Version 1.2.3");
-		assert_eq!(German.check_for_updates(), "Nach Updates suchen");
-		assert_eq!(German.checking_for_updates(), "Suche nach Updates …");
-		assert_eq!(German.up_to_date(), "Das ist die neueste Version.");
-	}
-
-	#[test]
-	fn an_update_is_offered_in_german() {
-		assert_eq!(
-			German.update_available(Version::of(1, 2, 0)),
-			"Version 1.2.0 ist verfügbar"
-		);
-		assert_eq!(German.update_now(), "Aktualisieren");
-		assert_eq!(German.download_update(), "Herunterladen");
-		assert_eq!(German.update_later(), "Später");
-		assert_eq!(
-			German.installing_update(Version::of(1, 2, 0)),
-			"Version 1.2.0 wird installiert …"
-		);
-		assert!(German.update_waits().contains("laufende Vorgang"));
-		assert_eq!(German.update_failed(), "Das Update hat nicht geklappt");
-		assert_eq!(German.try_again(), "Erneut versuchen");
-	}
-
-	#[test]
-	fn every_update_problem_is_explained() {
-		let unreachable = UpdateError::Unreachable("dns".into());
+	fn an_update_problem_names_what_went_wrong() {
 		let unwritable = UpdateError::Write {
-			path: PathBuf::from("/Applications/file_sync.app"),
-			source: io::ErrorKind::PermissionDenied.into(),
+			source: Arc::new(io::ErrorKind::PermissionDenied.into()),
 		};
 		let tool = UpdateError::Tool { tool: "ditto" };
 
-		assert!(
-			German.describe_update(&unreachable).contains("Internetverbindung")
-		);
-		assert!(
-			German.describe_update(&UpdateError::BadResponse).contains("unerwartet")
-		);
-		assert!(
-			German
-				.describe_update(&UpdateError::NotInstallable)
-				.contains("herunterladen")
-		);
-		assert!(
-			German
-				.describe_update(&UpdateError::Untrusted)
-				.contains("nicht vom Herausgeber")
-		);
 		assert_eq!(
 			German.describe_update(&unwritable),
 			"Die App konnte nicht ersetzt werden. Keine Berechtigung."

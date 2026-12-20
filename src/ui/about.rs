@@ -158,14 +158,10 @@ impl Render for About {
 			}))
 			.when(has_offer, |about| {
 				about.child(
-					div()
+					Theme::panel()
 						.w_full()
 						.mt_2()
 						.p_4()
-						.rounded_xl()
-						.bg(rgb(Theme::SURFACE))
-						.border_1()
-						.border_color(rgb(Theme::BORDER))
 						.child(UpdateOffer::new(words, self.updates.clone())),
 				)
 			})

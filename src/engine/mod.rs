@@ -10,11 +10,14 @@ mod sync;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub use compare::{Change, Diff, DiffEntry, Extent, Finding, Mode};
+// Only the screenshot tool builds a comparison by hand.
+#[cfg(feature = "preview")]
+pub use compare::DiffEntry;
+pub use compare::{Change, Diff, Extent, Finding, Mode};
 pub use error::Error;
 pub use ignore::SystemFiles;
-pub use progress::{Progress, Report, Side};
-pub use scan::{FileInfo, Listing};
+pub use progress::{Progress, Side, Transfer, Watch};
+pub use scan::Listing;
 pub use sync::SyncReport;
 
 /// How much of a file is read or written at a time. Progress and

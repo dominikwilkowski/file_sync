@@ -1,41 +1,24 @@
-use std::{
-	io,
-	path::{Path, PathBuf},
-};
+use std::{io, sync::Arc};
 
 /// Everything that can go wrong while looking for or installing an update.
 ///
-/// The messages here are for logs and tests. Text for people is produced by
-/// the UI, which translates each variant.
-#[derive(Debug, thiserror::Error)]
+/// There is no text for people in here: the UI words each variant in the
+/// user's language.
+#[derive(Debug, Clone)]
 pub enum Error {
-	#[error("cannot reach the release server: {0}")]
-	Unreachable(String),
-
-	#[error("the release server answered with something unexpected")]
+	Unreachable,
 	BadResponse,
-
-	#[error("this copy of the app cannot replace itself")]
 	NotInstallable,
-
-	#[error("the update is not from the publisher of this app")]
 	Untrusted,
-
-	#[error("cannot write {}", path.display())]
-	Write {
-		path: PathBuf,
-		#[source]
-		source: io::Error,
-	},
-
-	#[error("the system tool {tool} failed")]
+	Write { source: Arc<io::Error> },
 	Tool { tool: &'static str },
 }
 
 impl Error {
-	/// For `map_err`: an I/O error while writing `path`.
-	pub(super) fn write(path: &Path) -> impl FnOnce(io::Error) -> Self {
-		let path = path.to_owned();
-		move |source| Self::Write { path, source }
+	/// For `map_err`: an I/O error while putting an update in place.
+	pub(super) fn write(source: io::Error) -> Self {
+		Self::Write {
+			source: Arc::new(source),
+		}
 	}
 }

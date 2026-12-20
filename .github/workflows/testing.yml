@@ -51,13 +51,6 @@ jobs:
         with:
           prefix-key: test-v0
 
-      - name: Check formatting
-        run: cargo fmt --all --check
-
-      - name: Lint with clippy
-        # Any warning fails the run. --all-features includes the screenshot
-        # tool, --all-targets the tests and examples.
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
-
-      - name: Run the tests
-        run: cargo test --locked
+      - name: Check formatting, lint and run the tests
+        # The same target a developer runs, so the two cannot drift apart.
+        run: make test

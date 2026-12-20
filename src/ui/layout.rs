@@ -1,40 +1,33 @@
 //! How the screen is drawn. What it shows is decided in `screen`.
 
-use std::{ops::Range, sync::Arc, time::Duration};
+use std::{ops::Range, time::Duration};
 
 use gpui::{
-	Animation, AnimationExt, AnyElement, App, Bounds, Context, Div, FontWeight,
-	IntoElement, KeyBinding, Menu, MenuItem, QuitMode, Render, RenderOnce,
-	SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
-	div, prelude::*, pulsating_between, px, rems, rgb, size, uniform_list,
+	Animation, AnimationExt, AnyElement, App, Context, Div, FontWeight,
+	IntoElement, Render, RenderOnce, SharedString, Window, div, prelude::*,
+	pulsating_between, rems, rgb, uniform_list,
 };
-use gpui_platform::application;
 
 use super::{
-	about::About,
 	activity::Activity,
 	motion::{Connector, Motion},
-	remembered::Remembered,
-	screen::{Phase, Screen},
-	texts::{Language, Locale},
+	screen::{Job, Phase, Screen},
+	status::Status,
+	texts::{Language, Remaining},
 	theme::Theme,
-	update_center::UpdateCenter,
 	update_offer::UpdateOffer,
 	widgets::{Badge, Button, Hint, ProgressBar, Stat},
 };
-use crate::{
-	engine::{Change, Diff, Error, Extent, Finding, Mode, Side, SyncReport},
-	update::{Updater, Updates},
-};
-
-actions!(file_sync, [Quit, ShowAbout]);
+use crate::engine::{Diff, Error, Extent, Finding, Mode, Side, SyncReport};
 
 impl Phase {
 	/// What the lane between the two folders shows.
 	pub(super) fn motion(&self) -> Motion {
 		match self {
-			Self::Working(Activity::Copying(_)) => Motion::Copying,
-			Self::Working(_) => Motion::Comparing,
+			Self::Working(job) => match job.latest() {
+				(Activity::Copying(_), _) => Motion::Copying,
+				_ => Motion::Comparing,
+			},
 			Self::Compared(diff) if diff.findings.is_empty() => Motion::Done,
 			Self::Copied(report) if report.failed.is_empty() => Motion::Done,
 			_ => Motion::Still,
@@ -50,68 +43,12 @@ impl Screen {
 	/// How far the update note floats above the bottom edge, in font sizes.
 	const NOTE_LIFT: f32 = 5.2;
 
-	/// Opens the app's window and runs until it is closed.
-	pub fn launch() {
-		application().with_quit_mode(QuitMode::Explicit).run(|cx: &mut App| {
-			let name = env!("CARGO_PKG_NAME");
-			let language = Locale::system();
-			let updater = Updater::for_this_app()
-				.map(|updater| Arc::new(updater) as Arc<dyn Updates>);
-			let updates = cx.new(|cx| UpdateCenter::new(updater, cx));
-
-			cx.on_action(|_: &Quit, cx| cx.quit());
-			cx.on_action({
-				let updates = updates.clone();
-				move |_: &ShowAbout, cx| About::show(language, updates.clone(), cx)
-			});
-			cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-			cx.set_menus([Menu::new(name).items([
-				MenuItem::action(language.about(name), ShowAbout),
-				MenuItem::separator(),
-				MenuItem::action(language.quit(), Quit),
-			])]);
-			// The app is its main window: once that is closed, the About
-			// window does not keep it running.
-			cx.on_window_closed(|cx, _| {
-				let main_window_open = cx
-					.windows()
-					.into_iter()
-					.any(|window| window.downcast::<Self>().is_some());
-				if !main_window_open {
-					cx.quit();
-				}
-			})
-			.detach();
-
-			let (width, height) = Theme::WINDOW;
-			let (min_width, min_height) = Theme::WINDOW_MIN;
-			let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-			let options = WindowOptions {
-				window_bounds: Some(WindowBounds::Windowed(bounds)),
-				window_min_size: Some(size(px(min_width), px(min_height))),
-				titlebar: Some(TitlebarOptions {
-					title: Some(name.into()),
-					..Default::default()
-				}),
-				..Default::default()
-			};
-			cx.open_window(options, |window, cx| {
-				window.set_rem_size(px(Theme::FONT_SIZE));
-				cx.new(|cx| {
-					Screen::new(Remembered::config_file(), language, updates, cx)
-				})
-			})
-			.detach_and_log_err(cx);
-			cx.activate(true);
-		});
-	}
-
 	/// The note in the corner that a newer version exists. It floats above
 	/// the screen and waits there; nothing happens until its button is
 	/// pressed.
 	fn update_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
 		UpdateOffer::has_something(self.updates.read(cx)).then(|| {
-			Self::panel()
+			Theme::panel()
 				.absolute()
 				// Above the row of buttons, so that it covers none of them.
 				.bottom(rems(Self::NOTE_LIFT))
@@ -125,15 +62,6 @@ impl Screen {
 					UpdateOffer::new(self.language, self.updates.clone()).postponable(),
 				)
 		})
-	}
-
-	/// A white, rounded box.
-	fn panel() -> Div {
-		div()
-			.rounded_xl()
-			.bg(rgb(Theme::SURFACE))
-			.border_1()
-			.border_color(rgb(Theme::BORDER))
 	}
 
 	fn folder_cards(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -222,7 +150,7 @@ impl Screen {
 					),
 			);
 
-		let card = Self::panel()
+		let card = Theme::panel()
 			.flex_1()
 			.min_w_0()
 			.flex()
@@ -260,8 +188,8 @@ impl Screen {
 
 	fn body(&self, cx: &mut Context<Self>) -> AnyElement {
 		match &self.phase {
-			Phase::Idle => self.compare_buttons(true, cx).into_any_element(),
-			Phase::Working(activity) => self.working(activity, cx),
+			Phase::Idle => self.compare_buttons(cx).into_any_element(),
+			Phase::Working(job) => self.working(job, cx),
 			Phase::Compared(diff) => self.comparison(diff, cx),
 			Phase::Copied(report) => self.report(report, cx),
 			Phase::Failed(error) => self.failure(error, cx),
@@ -269,11 +197,9 @@ impl Screen {
 	}
 
 	/// The two ways to compare, and a line on what is needed or what they do.
-	fn compare_buttons(
-		&self,
-		primary: bool,
-		cx: &mut Context<Self>,
-	) -> impl IntoElement {
+	fn compare_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+		// Beside the copy button they step back; anywhere else they lead.
+		let primary = !matches!(self.phase, Phase::Compared(_));
 		let ready = self.can_compare();
 		let idle = matches!(self.phase, Phase::Idle);
 		let label = if idle {
@@ -330,12 +256,14 @@ impl Screen {
 	}
 
 	/// Progress of running work, and the way out of it.
-	fn working(&self, activity: &Activity, cx: &mut Context<Self>) -> AnyElement {
+	fn working(&self, job: &Job, cx: &mut Context<Self>) -> AnyElement {
+		let (activity, remaining) = job.latest();
 		let mut details = activity.details(self.language).into_iter();
 		let numbers = details.next();
-		let remaining = self.remaining().map(|time| self.language.remaining(time));
+		let remaining =
+			remaining.map(|time| self.language.remaining(Remaining::of(time)));
 
-		Self::panel()
+		Theme::panel()
 			.flex()
 			.flex_col()
 			.gap_4()
@@ -414,10 +342,10 @@ impl Screen {
 						cx.listener(|this, _, window, cx| this.confirm_copy(window, cx)),
 					),
 				)
-				.child(self.compare_buttons(false, cx))
+				.child(self.compare_buttons(cx))
 				.into_any_element()
 		} else {
-			self.compare_buttons(false, cx).into_any_element()
+			self.compare_buttons(cx).into_any_element()
 		};
 
 		div()
@@ -442,22 +370,22 @@ impl Screen {
 	/// The column beside the list: how many files have which status, which
 	/// doubles as the key to the signs in the list, and what went wrong.
 	fn summary(&self, diff: &Diff) -> impl IntoElement {
-		let stat = |id, change: Change| {
+		let stats = Status::ALL.into_iter().enumerate().map(|(index, status)| {
 			Stat::new(
 				Badge::new(
-					id,
-					Theme::icon(change),
-					Theme::change(change),
-					self.language.status(change),
+					("stat", index),
+					Theme::icon(status),
+					Theme::status(status),
+					self.language.status(status),
 				),
-				self.language.count(diff.count(change)),
-				self.language.change(change),
+				self.language.count(status.count(diff)),
+				self.language.group(status),
 			)
-		};
+		});
 		let nothing_to_copy =
 			diff.to_copy().next().is_none() && !diff.findings.is_empty();
 
-		Self::panel()
+		Theme::panel()
 			.id("summary")
 			.flex_none()
 			.w(rems(Self::SUMMARY_WIDTH))
@@ -466,19 +394,7 @@ impl Screen {
 			.flex_col()
 			.gap_2()
 			.p_4()
-			.child(Stat::new(
-				Badge::new(
-					"identical",
-					Theme::IDENTICAL_ICON,
-					Theme::SUCCESS,
-					self.language.identical_status(),
-				),
-				self.language.count(diff.identical),
-				self.language.identical(),
-			))
-			.child(stat("missing", Change::MissingInTarget))
-			.child(stat("different", Change::Different))
-			.child(stat("only-in-target", Change::OnlyInTarget))
+			.children(stats)
 			.when(nothing_to_copy, |summary| {
 				summary.child(Self::note(
 					Theme::SUCCESS,
@@ -507,7 +423,7 @@ impl Screen {
 				range.zip(visible).map(|row| FindingRow::new(row, language)).collect()
 			}),
 		);
-		Self::panel()
+		Theme::panel()
 			.flex_1()
 			.min_w_0()
 			.min_h_0()
@@ -519,7 +435,7 @@ impl Screen {
 
 	/// A large, centred good-news message that fills the free space.
 	fn verdict(headline: &'static str, detail: &'static str) -> AnyElement {
-		Self::panel()
+		Theme::panel()
 			.flex_1()
 			.min_w_0()
 			.min_h_0()
@@ -546,7 +462,7 @@ impl Screen {
 		headline: impl Into<SharedString>,
 		lines: impl IntoIterator<Item = String>,
 	) -> Div {
-		Self::panel()
+		Theme::panel()
 			.flex()
 			.flex_col()
 			.gap_1()
@@ -581,8 +497,7 @@ impl Screen {
 			.take(shown)
 			.map(|error| self.language.describe(error, folders))
 			.collect();
-		// With a single example the count in the headline says enough.
-		if errors.len() > shown && shown > 1 {
+		if errors.len() > shown {
 			lines.push(self.language.more(errors.len() - shown));
 		}
 		Some(Self::note(Theme::DANGER, headline, lines))
@@ -604,7 +519,7 @@ impl Screen {
 				self.language.not_copied(report.failed.len()),
 				Self::FAILURES_SHOWN,
 			))
-			.child(self.compare_buttons(true, cx))
+			.child(self.compare_buttons(cx))
 			.into_any_element()
 	}
 
@@ -619,7 +534,7 @@ impl Screen {
 				self.language.failed(),
 				[self.language.describe(error, self.folders())],
 			))
-			.child(self.compare_buttons(true, cx))
+			.child(self.compare_buttons(cx))
 			.into_any_element()
 	}
 }
@@ -654,9 +569,9 @@ struct FindingRow {
 	hint: SharedString,
 	/// Set for a whole folder: how many files it holds.
 	contents: Option<SharedString>,
-	change: Change,
+	status: Status,
 	/// What the status sign stands for.
-	status: SharedString,
+	legend: SharedString,
 	size: SharedString,
 }
 
@@ -670,13 +585,14 @@ impl FindingRow {
 				(path, hint, Some(language.files(files)))
 			},
 		};
+		let status = Status::Changed(finding.change);
 		Self {
 			index,
 			path: path.into(),
 			hint: hint.into(),
 			contents: contents.map(SharedString::from),
-			change: finding.change,
-			status: language.status(finding.change).into(),
+			status,
+			legend: language.status(status).into(),
 			size: language.size(finding.size).into(),
 		}
 	}
@@ -694,9 +610,9 @@ impl RenderOnce for FindingRow {
 			.h(rems(1.9))
 			.child(Badge::new(
 				("status", self.index),
-				Theme::icon(self.change),
-				Theme::change(self.change),
-				self.status,
+				Theme::icon(self.status),
+				Theme::status(self.status),
+				self.legend,
 			))
 			.child(
 				div()
@@ -734,22 +650,20 @@ impl RenderOnce for FindingRow {
 
 #[cfg(test)]
 mod tests {
-	use std::path::PathBuf;
-
 	use super::*;
-	use crate::ui::activity::Transfer;
+	use crate::engine::{Change, Transfer};
+
+	impl Phase {
+		fn working(activity: Activity) -> Self {
+			Self::Working(Job::frozen(activity, Duration::ZERO))
+		}
+	}
 
 	impl Diff {
 		fn with(findings: Vec<Finding>) -> Self {
 			Self {
-				source: PathBuf::from("/a"),
-				target: PathBuf::from("/b"),
-				entries: Vec::new(),
 				findings,
-				identical: 1,
-				source_files: 0,
-				target_files: 0,
-				problems: Vec::new(),
+				..Self::default()
 			}
 		}
 	}
@@ -773,8 +687,8 @@ mod tests {
 
 	#[test]
 	fn the_lane_shows_reading_while_comparing() {
-		let scanning = Phase::Working(Activity::comparing(None));
-		let verifying = Phase::Working(Activity::Verifying(Transfer::default()));
+		let scanning = Phase::working(Activity::comparing(None));
+		let verifying = Phase::working(Activity::Verifying(Transfer::default()));
 
 		assert_eq!(scanning.motion(), Motion::Comparing);
 		assert_eq!(verifying.motion(), Motion::Comparing);
@@ -782,7 +696,7 @@ mod tests {
 
 	#[test]
 	fn the_lane_shows_files_travelling_while_copying() {
-		let copying = Phase::Working(Activity::copying());
+		let copying = Phase::working(Activity::copying());
 
 		assert_eq!(copying.motion(), Motion::Copying);
 	}

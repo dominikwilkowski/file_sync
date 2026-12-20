@@ -2,10 +2,9 @@ use std::{
 	fs::File,
 	io::{self, Read},
 	path::{Path, PathBuf},
-	sync::atomic::{AtomicBool, Ordering},
 };
 
-use super::{CHUNK_SIZE, Error, Listing, Progress, Report};
+use super::{CHUNK_SIZE, Error, Listing, Progress, Watch, progress::Tally};
 
 /// How hard to look before calling two files the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +69,7 @@ pub struct Finding {
 }
 
 /// The outcome of comparing two folders.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Diff {
 	pub source: PathBuf,
 	pub target: PathBuf,
@@ -95,24 +94,18 @@ impl Diff {
 		source: &Path,
 		target: &Path,
 		mode: Mode,
-		cancel: &AtomicBool,
-		report: Report,
+		watch: Watch,
 	) -> Result<Self, Error> {
 		Self::check_folders(source, target)?;
-		let (ours, theirs) = Listing::scan_both(source, target, cancel, report)?;
+		let (ours, theirs) = Listing::scan_both(source, target, watch)?;
 
 		let mut diff = Self {
 			source: source.to_owned(),
 			target: target.to_owned(),
-			entries: Vec::new(),
-			findings: Vec::new(),
-			identical: 0,
-			source_files: 0,
-			target_files: 0,
-			problems: Vec::new(),
+			..Self::default()
 		};
 		let unverified = diff.classify(ours, theirs, mode);
-		diff.verify(unverified, cancel, report)?;
+		diff.verify(unverified, watch)?;
 
 		diff.entries.sort_by(|a, b| (a.change, &a.path).cmp(&(b.change, &b.path)));
 		diff.findings.sort_by(|a, b| (a.change, &a.path).cmp(&(b.change, &b.path)));
@@ -258,35 +251,20 @@ impl Diff {
 	fn verify(
 		&mut self,
 		candidates: Vec<DiffEntry>,
-		cancel: &AtomicBool,
-		report: Report,
+		watch: Watch,
 	) -> Result<(), Error> {
-		let total = candidates.len();
-		let bytes_total: u64 = candidates.iter().map(|entry| entry.size).sum();
-		let mut bytes_before = 0;
+		let bytes_total = candidates.iter().map(|entry| entry.size).sum();
+		let mut tally =
+			Tally::new(watch, Progress::Verifying, candidates.len(), bytes_total);
 
-		for (done, candidate) in candidates.into_iter().enumerate() {
-			let progress = |done, bytes_done| Progress::Verifying {
-				done,
-				total,
-				bytes_done,
-				bytes_total,
-				folder: candidate.folder().to_owned(),
-			};
-			report(progress(done, bytes_before));
-
-			let mut bytes_read = 0;
+		for candidate in candidates {
+			tally.begin(candidate.folder());
 			let equal = Contents::equal(
 				&candidate.source_file,
 				&candidate.target_file,
-				cancel,
-				&mut |bytes| {
-					bytes_read += bytes;
-					report(progress(done, bytes_before + bytes_read));
-				},
+				&mut tally,
 			);
-			bytes_before += candidate.size;
-			report(progress(done + 1, bytes_before));
+			tally.end(candidate.size);
 
 			match equal {
 				Ok(true) => self.identical += 1,
@@ -304,21 +282,14 @@ struct Contents;
 
 impl Contents {
 	/// Compares two files chunk by chunk and stops at the first difference.
-	fn equal(
-		a: &Path,
-		b: &Path,
-		cancel: &AtomicBool,
-		on_progress: &mut dyn FnMut(u64),
-	) -> Result<bool, Error> {
+	fn equal(a: &Path, b: &Path, tally: &mut Tally) -> Result<bool, Error> {
 		let mut file_a = File::open(a).map_err(Error::read(a))?;
 		let mut file_b = File::open(b).map_err(Error::read(b))?;
 		let mut chunk_a = vec![0; CHUNK_SIZE];
 		let mut chunk_b = vec![0; CHUNK_SIZE];
 
 		loop {
-			if cancel.load(Ordering::Relaxed) {
-				return Err(Error::Cancelled);
-			}
+			tally.watch.proceed()?;
 			let read_a =
 				Self::fill(&mut file_a, &mut chunk_a).map_err(Error::read(a))?;
 			let read_b =
@@ -329,7 +300,7 @@ impl Contents {
 			if read_a == 0 {
 				return Ok(true);
 			}
-			on_progress(read_a as u64);
+			tally.add(read_a as u64);
 		}
 	}
 
@@ -354,7 +325,10 @@ mod tests {
 	use std::{fs, os::unix::fs::PermissionsExt};
 
 	use super::*;
-	use crate::engine::tests::{Pair, Recorder};
+	use crate::engine::{
+		Transfer,
+		tests::{Pair, Recorder},
+	};
 
 	impl Diff {
 		fn summary(&self) -> Vec<(&str, Change)> {
@@ -773,24 +747,23 @@ mod tests {
 			&pair.source,
 			&pair.target,
 			Mode::Thorough,
-			&AtomicBool::new(false),
-			&|progress| recorder.record(progress),
+			Watch::reporting(&|progress| recorder.record(progress)),
 		)
 		.unwrap();
 
 		let last_verifying = recorder
 			.events()
 			.into_iter()
-			.rfind(|event| matches!(event, Progress::Verifying { .. }));
+			.rfind(|event| matches!(event, Progress::Verifying(_)));
 		assert_eq!(
 			last_verifying,
-			Some(Progress::Verifying {
+			Some(Progress::Verifying(Transfer {
 				done: 1,
 				total: 1,
 				bytes_done: 4,
 				bytes_total: 4,
 				folder: "2019/Urlaub".into(),
-			})
+			}))
 		);
 	}
 
@@ -799,13 +772,8 @@ mod tests {
 		let pair = Pair::new();
 		pair.in_both("a.jpg", b"1");
 
-		let result = Diff::between(
-			&pair.source,
-			&pair.target,
-			Mode::Quick,
-			&AtomicBool::new(true),
-			&Recorder::ignore,
-		);
+		let result =
+			Diff::between(&pair.source, &pair.target, Mode::Quick, Watch::stopped());
 
 		assert!(matches!(result, Err(Error::Cancelled)));
 	}
@@ -861,13 +829,8 @@ mod tests {
 	fn comparing_refuses_overlapping_folders() {
 		let pair = Pair::new();
 
-		let result = Diff::between(
-			&pair.source,
-			&pair.source,
-			Mode::Quick,
-			&AtomicBool::new(false),
-			&Recorder::ignore,
-		);
+		let result =
+			Diff::between(&pair.source, &pair.source, Mode::Quick, Watch::idle());
 
 		assert!(matches!(result, Err(Error::SameFolder)));
 	}

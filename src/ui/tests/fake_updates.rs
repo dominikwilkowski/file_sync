@@ -3,19 +3,19 @@ use std::sync::{
 	atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use crate::update::{Error, Release, Updates};
+use crate::update::{Error, Updates, Version};
 
 /// An updater that finds and does what a test tells it to, and remembers
 /// what was asked of it.
 pub struct FakeUpdates {
 	/// The release a check finds, if any.
-	pub finds: Mutex<Option<Release>>,
+	pub finds: Mutex<Option<Version>>,
 	/// When set, checks and installs fail as if there were no network.
 	pub offline: AtomicBool,
 	/// Whether this copy can replace itself.
 	pub installable: bool,
 	pub checks: AtomicUsize,
-	pub installed: Mutex<Vec<Release>>,
+	pub installed: Mutex<Vec<Version>>,
 	pub relaunched: AtomicBool,
 }
 
@@ -33,14 +33,14 @@ impl FakeUpdates {
 	}
 
 	/// An installed copy for which `release` is waiting.
-	pub fn offering(release: Release) -> Arc<Self> {
+	pub fn offering(release: Version) -> Arc<Self> {
 		let updates = Self::up_to_date();
 		updates.publish(release);
 		updates
 	}
 
 	/// A copy that finds `release` but cannot replace itself.
-	pub fn not_installable(release: Release) -> Arc<Self> {
+	pub fn not_installable(release: Version) -> Arc<Self> {
 		Arc::new(Self {
 			finds: Mutex::new(Some(release)),
 			installable: false,
@@ -49,7 +49,7 @@ impl FakeUpdates {
 	}
 
 	/// From now on, checks find `release`.
-	pub fn publish(&self, release: Release) {
+	pub fn publish(&self, release: Version) {
 		*self.finds.lock().unwrap() = Some(release);
 	}
 
@@ -61,7 +61,7 @@ impl FakeUpdates {
 		self.checks.load(Ordering::Relaxed)
 	}
 
-	pub fn installed(&self) -> Vec<Release> {
+	pub fn installed(&self) -> Vec<Version> {
 		self.installed.lock().unwrap().clone()
 	}
 
@@ -71,14 +71,14 @@ impl FakeUpdates {
 
 	fn reach(&self) -> Result<(), Error> {
 		match self.offline.load(Ordering::Relaxed) {
-			true => Err(Error::Unreachable("no network in this test".into())),
+			true => Err(Error::Unreachable),
 			false => Ok(()),
 		}
 	}
 }
 
 impl Updates for FakeUpdates {
-	fn check(&self) -> Result<Option<Release>, Error> {
+	fn check(&self) -> Result<Option<Version>, Error> {
 		self.checks.fetch_add(1, Ordering::Relaxed);
 		self.reach()?;
 		Ok(*self.finds.lock().unwrap())
@@ -88,7 +88,7 @@ impl Updates for FakeUpdates {
 		self.installable
 	}
 
-	fn install(&self, release: Release) -> Result<(), Error> {
+	fn install(&self, release: Version) -> Result<(), Error> {
 		self.reach()?;
 		self.installed.lock().unwrap().push(release);
 		Ok(())
@@ -97,9 +97,5 @@ impl Updates for FakeUpdates {
 	fn relaunch(&self) -> Result<(), Error> {
 		self.relaunched.store(true, Ordering::Relaxed);
 		Ok(())
-	}
-
-	fn download_page(&self) -> String {
-		"https://example.com/releases/latest".into()
 	}
 }

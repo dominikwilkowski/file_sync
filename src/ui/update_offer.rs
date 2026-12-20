@@ -12,6 +12,7 @@ use super::{
 	update_center::{UpdateCenter, UpdateState},
 	widgets::Button,
 };
+use crate::update::GitHub;
 
 #[derive(IntoElement)]
 pub struct UpdateOffer {
@@ -60,8 +61,9 @@ impl UpdateOffer {
 				updates.update(cx, |updates, cx| updates.install(cx));
 			})
 		} else {
-			let page = center.download_page().unwrap_or_default();
-			get.on_click(move |_, _, cx| cx.open_url(&page))
+			get.on_click(|_, _, cx| {
+				cx.open_url(&GitHub::of_this_app().releases_page())
+			})
 		}
 	}
 }
@@ -75,17 +77,17 @@ impl RenderOnce for UpdateOffer {
 		// What to say, what to add in small print, and what the button says.
 		let (headline, detail, action): (SharedString, Option<String>, _) =
 			match &center.state {
-				UpdateState::Available(release) => {
+				UpdateState::Available(version) => {
 					let action = match installable {
 						true => words.update_now(),
 						false => words.download_update(),
 					};
 					let waits = (installable && center.is_busy())
 						.then(|| words.update_waits().to_owned());
-					(words.update_available(release.version).into(), waits, Some(action))
+					(words.update_available(*version).into(), waits, Some(action))
 				},
-				UpdateState::Installing(release) => {
-					(words.installing_update(release.version).into(), None, None)
+				UpdateState::Installing(version) => {
+					(words.installing_update(*version).into(), None, None)
 				},
 				UpdateState::InstallFailed(_, error) => (
 					words.update_failed().into(),

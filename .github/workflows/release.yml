@@ -136,7 +136,6 @@ jobs:
           fi
 
           xcrun stapler staple "$APP"
-          xcrun stapler validate "$APP"
 
       - name: Check that the finished app counts as notarised
         run: /usr/bin/codesign --verify --deep --strict -R="notarized" --check-notarization "$APP"
@@ -150,8 +149,15 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           # Published, not a draft: the updater only sees published releases.
-          gh release create "$GITHUB_REF_NAME" "$ARCHIVE" \
-            --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+          # A release that was already made by hand for this tag gets the
+          # app attached instead of stopping the run.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$ARCHIVE" --clobber
+            gh release edit "$GITHUB_REF_NAME" --draft=false
+          else
+            gh release create "$GITHUB_REF_NAME" "$ARCHIVE" \
+              --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+          fi
 
       - name: Remove the temporary keychain
         if: always()

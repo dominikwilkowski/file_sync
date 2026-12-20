@@ -7,9 +7,6 @@ use crate::engine::Progress;
 pub struct Recorder(Mutex<Vec<Progress>>);
 
 impl Recorder {
-	/// A progress callback for tests that do not care.
-	pub fn ignore(_: Progress) {}
-
 	pub fn record(&self, progress: Progress) {
 		self.0.lock().unwrap().push(progress);
 	}

@@ -16,15 +16,17 @@ use gpui::{
 
 use super::{
 	about::About,
-	activity::{Activity, Scanned, Transfer},
-	screen::{FolderSlot, Phase, Screen},
+	activity::{Activity, Scanned},
+	screen::{FolderSlot, Job, Phase, Screen},
 	texts::{Language, Locale},
 	theme::Theme,
 	update_center::{UpdateCenter, UpdateState},
 };
 use crate::{
-	engine::{Change, Diff, DiffEntry, Error, Extent, Finding, SyncReport},
-	update::{Error as UpdateError, Release, Version},
+	engine::{
+		Change, Diff, DiffEntry, Error, Extent, Finding, SyncReport, Transfer,
+	},
+	update::{Error as UpdateError, Version},
 };
 
 /// A state of the update centre worth looking at.
@@ -55,10 +57,8 @@ impl Updates {
 	];
 
 	fn center(self) -> UpdateCenter {
-		let release = Release {
-			version: Version::parse("1.2.0").expect("a plain version"),
-		};
-		let offline = || UpdateError::Unreachable("no network".into());
+		let release = Version::parse("1.2.0").expect("a plain version");
+		let offline = || UpdateError::Unreachable;
 		let (state, installable, busy) = match self {
 			Self::Quiet => (UpdateState::Quiet, true, false),
 			Self::Checking => (UpdateState::Checking, true, false),
@@ -122,93 +122,73 @@ impl Scene {
 		updates: Entity<UpdateCenter>,
 		cx: &mut Context<Screen>,
 	) -> Screen {
-		let source = FolderSlot::chosen(Self::SOURCE.into());
-		let target = FolderSlot::chosen(Self::TARGET.into());
-		let unhurried = Duration::ZERO;
-		let (source, target, phase, running) = match self {
-			Self::NothingChosen => {
-				(FolderSlot::default(), FolderSlot::default(), Phase::Idle, unhurried)
-			},
+		let chosen = |folder: &str| FolderSlot::chosen(folder.into());
+		let (source, target) = match self {
+			Self::NothingChosen => Default::default(),
 			Self::DriveMissing => (
-				source,
+				chosen(Self::SOURCE),
 				FolderSlot::remembered(Some(Self::TARGET.into()), None),
-				Phase::Idle,
-				unhurried,
 			),
-			Self::Ready => (source, target, Phase::Idle, unhurried),
-			Self::ScanningFirstTime => {
-				let scanning = Self::scanning(None);
-				(source, target, Phase::Working(scanning), unhurried)
-			},
-			Self::Scanning => {
-				let scanning = Self::scanning(Some(537_464));
-				let running = Duration::from_secs(95);
-				(source, target, Phase::Working(scanning), running)
-			},
-			Self::Verifying => {
-				let verifying = Activity::Verifying(Transfer {
+			_ => (chosen(Self::SOURCE), chosen(Self::TARGET)),
+		};
+		Screen::frozen(source, target, self.phase(), language, updates, cx)
+	}
+
+	fn phase(self) -> Phase {
+		// Work in progress looks as if its step had begun so many seconds ago.
+		let working = |activity, seconds| {
+			Phase::Working(Job::frozen(activity, Duration::from_secs(seconds)))
+		};
+		match self {
+			Self::NothingChosen | Self::DriveMissing | Self::Ready => Phase::Idle,
+			Self::ScanningFirstTime => working(Self::scanning(None), 0),
+			Self::Scanning => working(Self::scanning(Some(537_464)), 95),
+			Self::Verifying => working(
+				Activity::Verifying(Transfer {
 					done: 1_204,
 					total: 12_470,
 					bytes_done: 96_000_000_000,
 					bytes_total: 1_300_000_000_000,
 					folder: "2019/Urlaub Müller".into(),
-				});
-				let running = Duration::from_secs(16 * 60);
-				(source, target, Phase::Working(verifying), running)
-			},
-			Self::Copying => {
-				let copying = Activity::Copying(Transfer {
+				}),
+				16 * 60,
+			),
+			Self::Copying => working(
+				Activity::Copying(Transfer {
 					done: 12,
 					total: 39,
 					bytes_done: 410_000_000,
 					bytes_total: 1_300_000_000,
 					folder: "2021/Oma".into(),
-				});
-				let running = Duration::from_secs(40);
-				(source, target, Phase::Working(copying), running)
-			},
+				}),
+				40,
+			),
 			Self::Differences => {
 				let mut diff = Self::diff(506_776, 2, 5);
 				diff.problems.push(Self::unreadable("2016/Privat"));
 				diff.problems.push(Self::unreadable("2016/Steuer"));
-				(source, target, Phase::Compared(diff), unhurried)
+				Phase::Compared(diff)
 			},
-			Self::Identical => {
-				let diff = Self::diff(0, 0, 0);
-				(source, target, Phase::Compared(diff), unhurried)
-			},
-			Self::NothingMissing => {
-				let diff = Self::diff(0, 0, 5);
-				(source, target, Phase::Compared(diff), unhurried)
-			},
-			Self::Copied => {
-				let report = SyncReport {
-					copied: 39,
-					bytes: 1_300_000_000,
-					failed: Vec::new(),
-				};
-				(source, target, Phase::Copied(report), unhurried)
-			},
-			Self::CopiedWithFailures => {
-				let report = SyncReport {
-					copied: 33,
-					bytes: 1_100_000_000,
-					failed: (0..6)
-						.map(|photo| {
-							Self::unreadable(&format!("2021/Oma/IMG_044{photo}.jpg"))
-						})
-						.collect(),
-				};
-				(source, target, Phase::Copied(report), unhurried)
-			},
-			Self::Failed => {
-				let gone = Error::FolderUnavailable {
-					path: Self::TARGET.into(),
-				};
-				(source, target, Phase::Failed(gone), unhurried)
-			},
-		};
-		Screen::frozen(source, target, phase, running, language, updates, cx)
+			Self::Identical => Phase::Compared(Self::diff(0, 0, 0)),
+			Self::NothingMissing => Phase::Compared(Self::diff(0, 0, 5)),
+			Self::Copied => Phase::Copied(SyncReport {
+				copied: 39,
+				bytes: 1_300_000_000,
+				failed: Vec::new(),
+			}),
+			Self::CopiedWithFailures => Phase::Copied(SyncReport {
+				copied: 33,
+				bytes: 1_100_000_000,
+				failed: (0..6)
+					.map(|photo| {
+						Self::unreadable(&format!("2021/Oma/IMG_044{photo}.jpg"))
+					})
+					.collect(),
+			}),
+			Self::Failed => Phase::Failed(Error::FolderUnavailable {
+				path: Self::TARGET.into(),
+			}),
+		}
 	}
 
 	/// A scan part of the way through. `expected` is what an earlier
@@ -305,7 +285,7 @@ impl Scene {
 			identical: 30_688,
 			source_files: 30_688 + missing + different,
 			target_files: 30_688 + different + only_in_target,
-			problems: Vec::new(),
+			..Diff::default()
 		}
 	}
 

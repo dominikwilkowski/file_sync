@@ -1,5 +1,5 @@
-//! The two folders chosen last time, kept in a small text file so the app
-//! opens ready to go.
+//! The two folders chosen last time, kept in a small file so the app opens
+//! ready to go.
 
 use std::{
 	fs, io,
@@ -7,8 +7,10 @@ use std::{
 };
 
 use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Remembered {
 	pub source: Option<PathBuf>,
 	pub target: Option<PathBuf>,
@@ -19,11 +21,7 @@ pub struct Remembered {
 }
 
 impl Remembered {
-	const FILE_NAME: &str = "folders.txt";
-	const SOURCE: &str = "source";
-	const TARGET: &str = "target";
-	const SOURCE_FILES: &str = "source_files";
-	const TARGET_FILES: &str = "target_files";
+	const FILE_NAME: &str = "folders.json";
 
 	/// Where the folders are kept: the app's own folder inside the place the
 	/// operating system reserves for application configuration.
@@ -35,47 +33,17 @@ impl Remembered {
 	/// Reads the file. A missing or damaged file simply means nothing is
 	/// remembered.
 	pub fn load(file: &Path) -> Self {
-		let mut remembered = Self::default();
-		for line in fs::read_to_string(file).unwrap_or_default().lines() {
-			match line.split_once('=') {
-				Some((Self::SOURCE, path)) => remembered.source = Self::folder(path),
-				Some((Self::TARGET, path)) => remembered.target = Self::folder(path),
-				Some((Self::SOURCE_FILES, count)) => {
-					remembered.source_files = count.parse().ok()
-				},
-				Some((Self::TARGET_FILES, count)) => {
-					remembered.target_files = count.parse().ok()
-				},
-				_ => {},
-			}
-		}
-		remembered
+		fs::read_to_string(file)
+			.ok()
+			.and_then(|json| serde_json::from_str(&json).ok())
+			.unwrap_or_default()
 	}
 
 	pub fn save(&self, file: &Path) -> io::Result<()> {
 		if let Some(folder) = file.parent() {
 			fs::create_dir_all(folder)?;
 		}
-		let path = |folder: &Option<PathBuf>| {
-			folder.as_ref().map(|folder| folder.display().to_string())
-		};
-		let count = |files: Option<usize>| files.map(|files| files.to_string());
-		let lines = [
-			Self::line(Self::SOURCE, path(&self.source)),
-			Self::line(Self::TARGET, path(&self.target)),
-			Self::line(Self::SOURCE_FILES, count(self.source_files)),
-			Self::line(Self::TARGET_FILES, count(self.target_files)),
-		];
-		fs::write(file, lines.concat())
-	}
-
-	/// One `key=value` line, or nothing for a value that is not known.
-	fn line(key: &str, value: Option<String>) -> String {
-		value.map(|value| format!("{key}={value}\n")).unwrap_or_default()
-	}
-
-	fn folder(path: &str) -> Option<PathBuf> {
-		(!path.is_empty()).then(|| PathBuf::from(path))
+		fs::write(file, serde_json::to_string_pretty(self)?)
 	}
 }
 
@@ -88,7 +56,7 @@ mod tests {
 	#[test]
 	fn saved_folders_come_back_on_load() {
 		let dir = tempdir().unwrap();
-		let file = dir.path().join("folders.txt");
+		let file = dir.path().join("folders.json");
 		let remembered = Remembered {
 			source: Some(PathBuf::from("/Users/eltern/Bilder/Fotos Müller")),
 			target: Some(PathBuf::from("/Volumes/NAS/Fotos = Sicherung")),
@@ -103,7 +71,7 @@ mod tests {
 	#[test]
 	fn saving_creates_the_folder_the_file_lives_in() {
 		let dir = tempdir().unwrap();
-		let file = dir.path().join("file_sync/folders.txt");
+		let file = dir.path().join("file_sync/folders.json");
 
 		Remembered::default().save(&file).unwrap();
 
@@ -113,7 +81,7 @@ mod tests {
 	#[test]
 	fn a_single_remembered_folder_leaves_the_other_empty() {
 		let dir = tempdir().unwrap();
-		let file = dir.path().join("folders.txt");
+		let file = dir.path().join("folders.json");
 		let remembered = Remembered {
 			source: None,
 			target: Some(PathBuf::from("/Volumes/NAS")),
@@ -128,7 +96,7 @@ mod tests {
 	#[test]
 	fn file_counts_come_back_on_load() {
 		let dir = tempdir().unwrap();
-		let file = dir.path().join("folders.txt");
+		let file = dir.path().join("folders.json");
 		let remembered = Remembered {
 			source: Some(PathBuf::from("/a")),
 			target: Some(PathBuf::from("/b")),
@@ -139,15 +107,6 @@ mod tests {
 		remembered.save(&file).unwrap();
 
 		assert_eq!(Remembered::load(&file), remembered);
-	}
-
-	#[test]
-	fn a_count_that_is_not_a_number_is_forgotten() {
-		let dir = tempdir().unwrap();
-		let file = dir.path().join("folders.txt");
-		fs::write(&file, "source=/a\nsource_files=viele\n").unwrap();
-
-		assert_eq!(Remembered::load(&file).source_files, None);
 	}
 
 	#[test]
@@ -163,17 +122,17 @@ mod tests {
 	#[test]
 	fn a_damaged_file_means_nothing_is_remembered() {
 		let dir = tempdir().unwrap();
-		let file = dir.path().join("folders.txt");
+		let file = dir.path().join("folders.json");
 		fs::write(&file, [0xff, 0xfe, b'\n', b'x']).unwrap();
 
 		assert_eq!(Remembered::load(&file), Remembered::default());
 	}
 
 	#[test]
-	fn unknown_lines_are_ignored() {
+	fn entries_the_app_does_not_know_are_ignored() {
 		let dir = tempdir().unwrap();
-		let file = dir.path().join("folders.txt");
-		fs::write(&file, "colour=blue\nsource=/a\n\ntarget=\n").unwrap();
+		let file = dir.path().join("folders.json");
+		fs::write(&file, r#"{"colour": "blue", "source": "/a"}"#).unwrap();
 
 		assert_eq!(
 			Remembered::load(&file),
@@ -188,6 +147,6 @@ mod tests {
 	fn the_config_file_is_named_after_the_app_not_translated() {
 		let file = Remembered::config_file().unwrap();
 
-		assert!(file.ends_with("file_sync/folders.txt"), "{}", file.display());
+		assert!(file.ends_with("file_sync/folders.json"), "{}", file.display());
 	}
 }

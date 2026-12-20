@@ -23,7 +23,7 @@ use super::{
 	update_center::UpdateCenter,
 };
 use crate::engine::{
-	Change, Diff, Error, Mode, Progress, Report, Side, SyncReport,
+	Change, Diff, Error, Mode, Progress, Side, SyncReport, Watch,
 };
 
 /// One of the two folders the user works with.
@@ -81,7 +81,7 @@ impl FolderSlot {
 #[derive(Debug)]
 pub enum Phase {
 	Idle,
-	Working(Activity),
+	Working(Job),
 	Compared(Diff),
 	Copied(SyncReport),
 	Failed(Error),
@@ -90,6 +90,7 @@ pub enum Phase {
 /// Where the worker writes its progress and the screen reads it. The
 /// worker may write as fast as it likes; the screen reads at its own pace,
 /// so a flood of events costs nothing.
+#[derive(Debug)]
 struct Board {
 	activity: Activity,
 	/// When the current step began, for judging its pace.
@@ -119,11 +120,35 @@ impl Board {
 }
 
 /// Work running in the background.
-struct Job {
+#[derive(Debug)]
+pub struct Job {
 	cancel: Arc<AtomicBool>,
 	board: Arc<Mutex<Board>>,
-	/// Brings the worker's progress onto the screen; stops when dropped.
+	/// Redraws the screen while the work runs; stops when dropped.
 	_refresh: Task<()>,
+}
+
+impl Job {
+	/// What the work last reported, and a guess at how long its current
+	/// step still takes, if there is enough to go on.
+	pub(super) fn latest(&self) -> (Activity, Option<Duration>) {
+		let board = self.board.lock().unwrap();
+		(board.activity.clone(), board.remaining())
+	}
+
+	/// Work that stands still at `activity`, as if its current step had
+	/// begun `running` ago. Nothing runs behind it.
+	#[cfg(any(test, feature = "preview"))]
+	pub(super) fn frozen(activity: Activity, running: Duration) -> Self {
+		Self {
+			cancel: Arc::default(),
+			board: Arc::new(Mutex::new(Board {
+				activity,
+				since: Instant::now() - running,
+			})),
+			_refresh: Task::ready(()),
+		}
+	}
 }
 
 pub struct Screen {
@@ -134,7 +159,6 @@ pub struct Screen {
 	pub(super) phase: Phase,
 	/// What the app knows about newer versions of itself.
 	pub(super) updates: Entity<UpdateCenter>,
-	job: Option<Job>,
 	remembered_file: Option<PathBuf>,
 	_watch: Task<()>,
 	_updates_seen: Subscription,
@@ -148,7 +172,7 @@ impl Screen {
 	const REFRESH: Duration = Duration::from_millis(100);
 
 	/// Starts with the folders of the last session, if a file is given.
-	pub fn new(
+	pub(super) fn new(
 		remembered_file: Option<PathBuf>,
 		language: &'static dyn Language,
 		updates: Entity<UpdateCenter>,
@@ -167,7 +191,6 @@ impl Screen {
 				remembered.target_files,
 			),
 			phase: Phase::Idle,
-			job: None,
 			remembered_file,
 			// Whatever changes about updates is shown right away.
 			_updates_seen: cx.observe(&updates, |_, _, cx| cx.notify()),
@@ -225,13 +248,7 @@ impl Screen {
 	}
 
 	pub(super) fn is_working(&self) -> bool {
-		self.job.is_some()
-	}
-
-	/// A guess at how long the running step still takes, if there is
-	/// enough to go on.
-	pub(super) fn remaining(&self) -> Option<Duration> {
-		self.job.as_ref()?.board.lock().unwrap().remaining()
+		matches!(self.phase, Phase::Working(_))
 	}
 
 	/// Writes the two folders and their file counts to the remembered file.
@@ -311,17 +328,16 @@ impl Screen {
 		let expected = self.source.files.zip(self.target.files);
 		self.run(
 			Activity::comparing(expected.map(|(ours, theirs)| ours + theirs)),
-			move |cancel, report| {
-				Diff::between(&source, &target, mode, cancel, report)
+			move |watch| {
+				Diff::between(&source, &target, mode, watch).map(Phase::Compared)
 			},
-			Phase::Compared,
 			cx,
 		);
 	}
 
 	/// Asks running work to stop at the next file or chunk.
 	pub(super) fn cancel(&mut self) {
-		if let Some(job) = &self.job {
+		if let Phase::Working(job) = &self.phase {
 			job.cancel.store(true, Ordering::Relaxed);
 		}
 	}
@@ -357,82 +373,60 @@ impl Screen {
 
 	/// Copies what the comparison on screen found.
 	fn copy(&mut self, cx: &mut Context<Self>) {
-		if self.is_working() || !matches!(self.phase, Phase::Compared(_)) {
-			return;
+		match mem::replace(&mut self.phase, Phase::Idle) {
+			Phase::Compared(diff) => self.run(
+				Activity::copying(),
+				move |watch| diff.sync(watch).map(Phase::Copied),
+				cx,
+			),
+			// Something else happened while the question was open.
+			other => self.phase = other,
 		}
-		let Phase::Compared(diff) = mem::replace(&mut self.phase, Phase::Idle)
-		else {
-			return;
-		};
-		self.run(
-			Activity::copying(),
-			move |cancel, report| diff.sync(cancel, report),
-			Phase::Copied,
-			cx,
-		);
 	}
 
-	/// Runs engine work off the main thread and moves to `finished` with
-	/// its result, to `Failed` with its error, or back to `Idle` when it
-	/// was cancelled.
-	fn run<T: Send + 'static>(
+	/// Runs engine work off the main thread and moves to the phase it ends
+	/// in, to `Failed` with its error, or back to `Idle` when it was
+	/// cancelled.
+	fn run(
 		&mut self,
 		start: Activity,
-		work: impl FnOnce(&AtomicBool, Report) -> Result<T, Error> + Send + 'static,
-		finished: fn(T) -> Phase,
+		work: impl FnOnce(Watch) -> Result<Phase, Error> + Send + 'static,
 		cx: &mut Context<Self>,
 	) {
 		let cancel = Arc::new(AtomicBool::new(false));
-		let board = Arc::new(Mutex::new(Board::new(start.clone())));
-		self.phase = Phase::Working(start);
+		let board = Arc::new(Mutex::new(Board::new(start)));
 
 		let worker = cx.background_spawn({
 			let (cancel, board) = (cancel.clone(), board.clone());
 			async move {
-				work(&cancel, &|progress| board.lock().unwrap().record(progress))
+				work(Watch::new(&cancel, &|progress| {
+					board.lock().unwrap().record(progress)
+				}))
 			}
 		});
 
-		let refresh = cx.spawn({
-			let board = board.clone();
-			async move |this, cx| {
-				loop {
-					cx.background_executor().timer(Self::REFRESH).await;
-					let latest = board.lock().unwrap().activity.clone();
-					let shown = this.update(cx, |this, cx| {
-						if let Phase::Working(activity) = &mut this.phase {
-							*activity = latest;
-							cx.notify();
-						}
-					});
-					if shown.is_err() {
-						break;
-					}
+		let refresh = cx.spawn(async move |this, cx| {
+			loop {
+				cx.background_executor().timer(Self::REFRESH).await;
+				if this.update(cx, |_, cx| cx.notify()).is_err() {
+					break;
 				}
 			}
 		});
 
 		cx.spawn(async move |this, cx| {
-			let outcome = worker.await;
-			this
-				.update(cx, |this, cx| {
-					this.finish(
-						match outcome {
-							Ok(result) => finished(result),
-							Err(Error::Cancelled) => Phase::Idle,
-							Err(error) => Phase::Failed(error),
-						},
-						cx,
-					);
-					cx.notify();
-				})
-				.ok();
+			let outcome = match worker.await {
+				Ok(phase) => phase,
+				Err(Error::Cancelled) => Phase::Idle,
+				Err(error) => Phase::Failed(error),
+			};
+			this.update(cx, |this, cx| this.finish(outcome, cx)).ok();
 		})
 		.detach();
 
 		// An update would cut this work off, so it has to wait.
 		self.updates.update(cx, |updates, cx| updates.set_busy(true, cx));
-		self.job = Some(Job {
+		self.phase = Phase::Working(Job {
 			cancel,
 			board,
 			_refresh: refresh,
@@ -444,7 +438,6 @@ impl Screen {
 	/// also tells how many files each folder holds, which is kept for the
 	/// next one.
 	fn finish(&mut self, outcome: Phase, cx: &mut Context<Self>) {
-		self.job = None;
 		self.updates.update(cx, |updates, cx| updates.set_busy(false, cx));
 		if let Phase::Compared(diff) = &outcome {
 			self.source.files = Some(diff.source_files);
@@ -452,39 +445,26 @@ impl Screen {
 			self.remember();
 		}
 		self.phase = outcome;
+		cx.notify();
 	}
 }
 
 #[cfg(feature = "preview")]
 impl Screen {
-	/// A screen held in one state, with nothing running behind it. Work in
-	/// progress looks as if its current step had begun `running` ago.
+	/// A screen held in one state, with nothing running behind it.
 	pub(super) fn frozen(
 		source: FolderSlot,
 		target: FolderSlot,
 		phase: Phase,
-		running: Duration,
 		language: &'static dyn Language,
 		updates: Entity<UpdateCenter>,
 		cx: &mut Context<Self>,
 	) -> Self {
-		let job = match &phase {
-			Phase::Working(activity) => Some(Job {
-				cancel: Arc::default(),
-				board: Arc::new(Mutex::new(Board {
-					activity: activity.clone(),
-					since: Instant::now() - running,
-				})),
-				_refresh: Task::ready(()),
-			}),
-			_ => None,
-		};
 		Self {
 			language,
 			source,
 			target,
 			phase,
-			job,
 			remembered_file: None,
 			_updates_seen: cx.observe(&updates, |_, _, cx| cx.notify()),
 			updates,
@@ -502,7 +482,10 @@ mod tests {
 	use super::*;
 	use crate::{
 		engine::tests::Pair,
-		ui::texts::{English, German},
+		ui::{
+			tests::FakeUpdates,
+			texts::{English, German},
+		},
 	};
 
 	/// Two folders and the file that remembers them.
@@ -514,7 +497,7 @@ mod tests {
 	impl Desk {
 		fn new() -> Self {
 			let pair = Pair::new();
-			let file = pair.beside("config/folders.txt");
+			let file = pair.beside("config/folders.json");
 			Self { pair, file }
 		}
 
@@ -548,7 +531,8 @@ mod tests {
 		) -> (Entity<Screen>, &'a mut VisualTestContext) {
 			let file = self.file.clone();
 			let (screen, cx) = cx.add_window_view(|_, cx| {
-				let updates = cx.new(|cx| UpdateCenter::new(None, cx));
+				let updates =
+					cx.new(|cx| UpdateCenter::new(FakeUpdates::up_to_date(), cx));
 				Screen::new(Some(file), &German, updates, cx)
 			});
 			cx.run_until_parked();
@@ -557,6 +541,14 @@ mod tests {
 	}
 
 	impl Screen {
+		/// What the running work last reported.
+		fn activity(&self) -> Activity {
+			match &self.phase {
+				Phase::Working(job) => job.latest().0,
+				other => panic!("expected running work, got {other:?}"),
+			}
+		}
+
 		fn diff(&self) -> &Diff {
 			match &self.phase {
 				Phase::Compared(diff) => diff,
@@ -732,11 +724,11 @@ mod tests {
 
 		screen.read_with(cx, |screen, _| {
 			assert!(matches!(
-				screen.phase,
-				Phase::Working(Activity::Scanning {
+				screen.activity(),
+				Activity::Scanning {
 					expected: Some(3),
 					..
-				})
+				}
 			));
 		});
 	}
@@ -750,8 +742,8 @@ mod tests {
 
 		screen.read_with(cx, |screen, _| {
 			assert!(matches!(
-				screen.phase,
-				Phase::Working(Activity::Scanning { expected: None, .. })
+				screen.activity(),
+				Activity::Scanning { expected: None, .. }
 			));
 		});
 	}
@@ -784,7 +776,6 @@ mod tests {
 
 		screen.read_with(cx, |screen, _| {
 			assert!(screen.is_working());
-			assert!(matches!(screen.phase, Phase::Working(_)));
 			assert!(!screen.can_compare(), "no second comparison on top");
 		});
 	}
@@ -858,7 +849,8 @@ mod tests {
 		desk.pair.in_source("a.jpg", b"photo");
 		let file = desk.file.clone();
 		let (screen, cx) = cx.add_window_view(|_, cx| {
-			let updates = cx.new(|cx| UpdateCenter::new(None, cx));
+			let updates =
+				cx.new(|cx| UpdateCenter::new(FakeUpdates::up_to_date(), cx));
 			Screen::new(Some(file), &English, updates, cx)
 		});
 		cx.run_until_parked();

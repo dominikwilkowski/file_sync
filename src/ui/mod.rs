@@ -2,12 +2,14 @@
 
 mod about;
 mod activity;
+mod launch;
 mod layout;
 mod motion;
 #[cfg(feature = "preview")]
 mod preview;
 mod remembered;
 mod screen;
+mod status;
 mod texts;
 mod theme;
 mod update_center;

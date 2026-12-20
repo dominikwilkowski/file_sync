@@ -5,18 +5,19 @@ use std::{
 	time::Duration,
 };
 
+use serde::Deserialize;
 use ureq::Agent;
 
-use super::{Error, Release};
+use super::{Error, Version};
 
 /// Where releases come from.
 pub trait Server: Send + Sync {
-	/// The server's description of the latest release, as it sends it, or
-	/// `None` when nothing has been released yet.
-	fn latest(&self) -> Result<Option<String>, Error>;
+	/// The latest version that can be installed from here, or `None` when
+	/// there is none yet.
+	fn latest(&self) -> Result<Option<Version>, Error>;
 
-	/// Fetches the zipped app of a release into the file `to`.
-	fn download(&self, release: Release, to: &Path) -> Result<(), Error>;
+	/// Fetches the zipped app of a version into the file `to`.
+	fn download(&self, version: Version, to: &Path) -> Result<(), Error>;
 }
 
 /// The app's repository on GitHub.
@@ -26,6 +27,8 @@ pub struct GitHub {
 }
 
 impl GitHub {
+	/// The name of the file a release has to offer: the zipped app.
+	pub const ARCHIVE: &str = concat!(env!("CARGO_PKG_NAME"), ".zip");
 	const SITE: &str = "https://github.com/";
 	const API: &str = "https://api.github.com/";
 	/// How the app introduces itself; GitHub's API insists on a name.
@@ -38,9 +41,10 @@ impl GitHub {
 	/// The most the app is willing to download as an update.
 	const LARGEST_ARCHIVE: u64 = 300 * 1024 * 1024;
 
-	/// The repository named in Cargo.toml, if it is on GitHub.
-	pub fn of_this_app() -> Option<Self> {
+	/// The repository named in Cargo.toml.
+	pub fn of_this_app() -> Self {
 		Self::at(env!("CARGO_PKG_REPOSITORY"))
+			.expect("the repository in Cargo.toml is one on GitHub")
 	}
 
 	/// The repository behind an address such as
@@ -70,16 +74,15 @@ impl GitHub {
 		format!("{}repos/{}/releases/latest", Self::API, self.repository)
 	}
 
-	/// Where the zipped app of a release is downloaded from. The address is
-	/// built from the version alone, so nothing the server says ends up in
-	/// it.
-	fn archive_address(&self, release: Release) -> String {
+	/// Where the zipped app of a version is downloaded from: the release
+	/// tagged with the version and a `v`. The address is built from the
+	/// version alone, so nothing the server says ends up in it.
+	fn archive_address(&self, version: Version) -> String {
 		format!(
-			"{}{}/releases/download/{}/{}",
+			"{}{}/releases/download/v{version}/{}",
 			Self::SITE,
 			self.repository,
-			release.tag(),
-			Release::ARCHIVE
+			Self::ARCHIVE
 		)
 	}
 
@@ -98,20 +101,21 @@ impl GitHub {
 	fn failure(error: ureq::Error) -> Error {
 		match error {
 			ureq::Error::StatusCode(_) => Error::BadResponse,
-			other => Error::Unreachable(other.to_string()),
+			_ => Error::Unreachable,
 		}
 	}
 }
 
 impl Server for GitHub {
-	fn latest(&self) -> Result<Option<String>, Error> {
+	fn latest(&self) -> Result<Option<Version>, Error> {
 		let request = Self::agent(Self::ASKING)
 			.get(self.latest_address())
 			.header("Accept", "application/vnd.github+json");
 		match request.call() {
 			Ok(mut response) => {
-				let described = response.body_mut().read_to_string();
-				described.map(Some).map_err(Self::failure)
+				let described =
+					response.body_mut().read_to_string().map_err(Self::failure)?;
+				Described::version(&described)
 			},
 			// A repository without releases has no latest one.
 			Err(ureq::Error::StatusCode(404)) => Ok(None),
@@ -119,14 +123,14 @@ impl Server for GitHub {
 		}
 	}
 
-	fn download(&self, release: Release, to: &Path) -> Result<(), Error> {
+	fn download(&self, version: Version, to: &Path) -> Result<(), Error> {
 		let mut response = Self::agent(Self::DOWNLOADING)
-			.get(self.archive_address(release))
+			.get(self.archive_address(version))
 			.call()
 			.map_err(Self::failure)?;
 		let mut incoming =
 			response.body_mut().with_config().limit(Self::LARGEST_ARCHIVE).reader();
-		let mut archive = File::create(to).map_err(Error::write(to))?;
+		let mut archive = File::create(to).map_err(Error::write)?;
 		let mut chunk = vec![0; 64 * 1024];
 
 		loop {
@@ -134,10 +138,35 @@ impl Server for GitHub {
 				Ok(0) => return Ok(()),
 				Ok(read) => read,
 				Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-				Err(error) => return Err(Error::Unreachable(error.to_string())),
+				Err(_) => return Err(Error::Unreachable),
 			};
-			archive.write_all(&chunk[..read]).map_err(Error::write(to))?;
+			archive.write_all(&chunk[..read]).map_err(Error::write)?;
 		}
+	}
+}
+
+/// The parts of GitHub's description of a release that matter here.
+#[derive(Deserialize)]
+struct Described {
+	tag_name: String,
+	assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+	name: String,
+}
+
+impl Described {
+	/// The version a description offers. `None` when it is not one the app
+	/// can install: its tag is not a plain version, or the zipped app is
+	/// not attached.
+	fn version(json: &str) -> Result<Option<Version>, Error> {
+		let described: Self =
+			serde_json::from_str(json).map_err(|_| Error::BadResponse)?;
+		let has_archive =
+			described.assets.iter().any(|asset| asset.name == GitHub::ARCHIVE);
+		Ok(Version::parse(&described.tag_name).filter(|_| has_archive))
 	}
 }
 
@@ -148,6 +177,54 @@ mod tests {
 	impl GitHub {
 		fn example() -> Self {
 			Self::at("https://github.com/someone/some_app").unwrap()
+		}
+	}
+
+	impl Described {
+		/// What GitHub answers for a release with this tag and these files.
+		fn json(tag: &str, assets: &[&str]) -> String {
+			let assets: Vec<_> = assets
+				.iter()
+				.map(|name| format!(r#"{{"name": "{name}", "size": 4200000}}"#))
+				.collect();
+			format!(
+				r#"{{"tag_name": "{tag}", "name": "{tag}", "draft": false,
+				"assets": [{}], "body": "notes"}}"#,
+				assets.join(",")
+			)
+		}
+	}
+
+	#[test]
+	fn reads_the_version_from_the_tag() {
+		let json = Described::json("v1.2.3", &["file_sync.zip"]);
+
+		assert_eq!(Described::version(&json).unwrap(), Some(Version::of(1, 2, 3)));
+	}
+
+	#[test]
+	fn a_release_without_the_zipped_app_cannot_be_installed() {
+		let json = Described::json("v1.2.3", &["notes.txt", "file_sync.dmg"]);
+
+		assert_eq!(Described::version(&json).unwrap(), None);
+	}
+
+	#[test]
+	fn a_tag_that_is_not_a_plain_version_is_passed_over() {
+		for tag in ["nightly", "v1.2.3-beta1", "1.2"] {
+			let json = Described::json(tag, &["file_sync.zip"]);
+
+			assert_eq!(Described::version(&json).unwrap(), None, "{tag}");
+		}
+	}
+
+	#[test]
+	fn an_answer_that_is_not_a_release_is_an_error() {
+		for answer in ["", "<html>busy</html>", "{}", r#"{"message": "limit"}"#] {
+			assert!(
+				matches!(Described::version(answer), Err(Error::BadResponse)),
+				"{answer}"
+			);
 		}
 	}
 
@@ -192,7 +269,7 @@ mod tests {
 	#[test]
 	fn downloads_the_archive_attached_to_the_tag() {
 		assert_eq!(
-			GitHub::example().archive_address(Release::of(1, 2, 3)),
+			GitHub::example().archive_address(Version::of(1, 2, 3)),
 			"https://github.com/someone/some_app/releases/download/v1.2.3/file_sync.zip"
 		);
 	}
@@ -208,21 +285,17 @@ mod tests {
 	#[test]
 	#[ignore = "talks to GitHub; run by hand with `cargo test -- --ignored`"]
 	fn the_real_server_answers() {
-		let ours = GitHub::of_this_app().unwrap().latest();
+		let ours = GitHub::of_this_app().latest();
 		assert!(ours.is_ok(), "{ours:?}");
 
 		// A repository that has releases, though none this app would take.
 		let other =
 			GitHub::at("https://github.com/dominikwilkowski/vault").unwrap();
-		let described = other.latest().unwrap().unwrap();
-		assert!(Release::from_json(&described).is_ok());
+		assert_eq!(other.latest().unwrap(), None);
 	}
 
 	#[test]
 	fn this_app_has_a_repository_on_github() {
-		assert_eq!(
-			GitHub::of_this_app().unwrap().repository,
-			"dominikwilkowski/file_sync"
-		);
+		assert_eq!(GitHub::of_this_app().repository, "dominikwilkowski/file_sync");
 	}
 }

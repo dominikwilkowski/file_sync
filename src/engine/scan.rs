@@ -3,7 +3,6 @@ use std::{
 	io,
 	ops::Bound,
 	path::{Path, PathBuf},
-	sync::atomic::{AtomicBool, Ordering},
 	thread,
 	time::{Duration, SystemTime},
 };
@@ -11,7 +10,7 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 use walkdir::{DirEntry, WalkDir};
 
-use super::{Error, Progress, Report, Side, SystemFiles};
+use super::{Error, Progress, Side, SystemFiles, Watch};
 
 /// One file found by a scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,12 +57,7 @@ pub struct Listing {
 
 impl Listing {
 	/// Walks `root` and lists its files, skipping system files and symlinks.
-	pub fn scan(
-		root: &Path,
-		side: Side,
-		cancel: &AtomicBool,
-		report: Report,
-	) -> Result<Self, Error> {
+	pub fn scan(root: &Path, side: Side, watch: Watch) -> Result<Self, Error> {
 		if !root.is_dir() {
 			return Err(Error::FolderUnavailable {
 				path: root.to_owned(),
@@ -77,9 +71,7 @@ impl Listing {
 		});
 
 		for entry in entries {
-			if cancel.load(Ordering::Relaxed) {
-				return Err(Error::Cancelled);
-			}
+			watch.proceed()?;
 			let entry = match entry {
 				Ok(entry) => entry,
 				// An unreadable root must not look like an empty folder.
@@ -97,7 +89,7 @@ impl Listing {
 				.expect("walked paths lie below the root");
 
 			if entry.file_type().is_dir() {
-				report(Progress::Scanning {
+				watch.report(Progress::Scanning {
 					side,
 					files: listing.files.len(),
 					folder: Self::key(relative),
@@ -122,13 +114,11 @@ impl Listing {
 	pub fn scan_both(
 		source: &Path,
 		target: &Path,
-		cancel: &AtomicBool,
-		report: Report,
+		watch: Watch,
 	) -> Result<(Self, Self), Error> {
 		let (ours, theirs) = thread::scope(|scope| {
-			let theirs =
-				scope.spawn(|| Self::scan(target, Side::Target, cancel, report));
-			let ours = Self::scan(source, Side::Source, cancel, report);
+			let theirs = scope.spawn(|| Self::scan(target, Side::Target, watch));
+			let ours = Self::scan(source, Side::Source, watch);
 			(ours, theirs.join().expect("the scan thread does not panic"))
 		});
 		Ok((ours?, theirs?))
@@ -299,12 +289,7 @@ mod tests {
 		let pair = Pair::new();
 		pair.in_source("a.jpg", b"1");
 
-		let result = Listing::scan(
-			&pair.source,
-			Side::Source,
-			&AtomicBool::new(true),
-			&Recorder::ignore,
-		);
+		let result = Listing::scan(&pair.source, Side::Source, Watch::stopped());
 
 		assert!(matches!(result, Err(Error::Cancelled)));
 	}
@@ -316,9 +301,11 @@ mod tests {
 		pair.in_target("2019/b.jpg", b"1");
 		let recorder = Recorder::default();
 
-		Listing::scan(&pair.target, Side::Target, &AtomicBool::new(false), &|p| {
-			recorder.record(p)
-		})
+		Listing::scan(
+			&pair.target,
+			Side::Target,
+			Watch::reporting(&|event| recorder.record(event)),
+		)
 		.unwrap();
 
 		let folders: Vec<_> = recorder

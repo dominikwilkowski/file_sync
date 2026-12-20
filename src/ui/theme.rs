@@ -1,7 +1,8 @@
 //! Colours and sizes. One light scheme, chosen to be calm and legible.
 
-use gpui::{Hsla, rgb};
+use gpui::{Div, Hsla, div, prelude::*, rgb};
 
+use super::status::Status;
 use crate::engine::{Change, Side};
 
 pub struct Theme;
@@ -38,27 +39,35 @@ impl Theme {
 		}
 	}
 
-	/// The colour that stands for a group of differences.
-	pub fn change(change: Change) -> u32 {
-		match change {
-			Change::MissingInTarget => Self::READ,
-			Change::Different => Self::WRITE,
-			Change::OnlyInTarget => Self::MUTED,
+	/// The colour that stands for a status.
+	pub fn status(status: Status) -> u32 {
+		match status {
+			Status::Identical => Self::SUCCESS,
+			Status::Changed(Change::MissingInTarget) => Self::READ,
+			Status::Changed(Change::Different) => Self::WRITE,
+			Status::Changed(Change::OnlyInTarget) => Self::MUTED,
 		}
 	}
 
-	/// The sign that stands for files that are the same on both sides.
-	pub const IDENTICAL_ICON: &str = "✓";
-
-	/// The sign that stands for a group of differences: a plus for what gets
-	/// added to the target, a not-equal sign for what differs, and a plain
-	/// dot for what is merely there and stays as it is.
-	pub fn icon(change: Change) -> &'static str {
-		match change {
-			Change::MissingInTarget => "+",
-			Change::Different => "≠",
-			Change::OnlyInTarget => "•",
+	/// The sign that stands for a status: a tick for what is the same, a
+	/// plus for what gets added to the target, a not-equal sign for what
+	/// differs, and a plain dot for what is merely there and stays as it is.
+	pub fn icon(status: Status) -> &'static str {
+		match status {
+			Status::Identical => "✓",
+			Status::Changed(Change::MissingInTarget) => "+",
+			Status::Changed(Change::Different) => "≠",
+			Status::Changed(Change::OnlyInTarget) => "•",
 		}
+	}
+
+	/// A white, rounded box: the surface everything else sits on.
+	pub fn panel() -> Div {
+		div()
+			.rounded_xl()
+			.bg(rgb(Self::SURFACE))
+			.border_1()
+			.border_color(rgb(Self::BORDER))
 	}
 
 	/// A see-through version of a colour, for soft backgrounds.

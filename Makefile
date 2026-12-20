@@ -9,9 +9,13 @@ help:
 	@echo "make test   format check, clippy and tests, as the CI runs them"
 	@echo "make zip    build the app, sign it for local use and pack it as $(ZIP)"
 
-# The same three checks, in the same order, as .github/workflows/testing.yml.
+# The checks the CI runs: .github/workflows/testing.yml calls this target.
+# The app is linted twice. The first run is the app as it ships, which is
+# where the compiler reports code that only tests or the screenshot tool
+# use. The second adds those two.
 test:
 	cargo fmt --all --check
+	cargo clippy --locked -- -D warnings
 	cargo clippy --locked --all-targets --all-features -- -D warnings
 	cargo test --locked
 

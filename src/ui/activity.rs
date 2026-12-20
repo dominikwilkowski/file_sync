@@ -3,37 +3,13 @@
 use std::time::Duration;
 
 use super::texts::Language;
-use crate::engine::{Progress, Side};
+use crate::engine::{Progress, Side, Transfer};
 
 /// How far the scan of one folder has come.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scanned {
 	pub files: usize,
 	pub folder: String,
-}
-
-/// How far verifying or copying has come.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Transfer {
-	pub done: usize,
-	pub total: usize,
-	pub bytes_done: u64,
-	pub bytes_total: u64,
-	pub folder: String,
-}
-
-impl Transfer {
-	/// Share of the work that is done, by bytes, or by files when every
-	/// file is empty.
-	fn fraction(&self) -> f32 {
-		if self.bytes_total > 0 {
-			self.bytes_done as f32 / self.bytes_total as f32
-		} else if self.total > 0 {
-			self.done as f32 / self.total as f32
-		} else {
-			0.0
-		}
-	}
 }
 
 /// The step a running comparison or sync is in, with its latest numbers.
@@ -91,42 +67,10 @@ impl Activity {
 			},
 			// A scan event that arrives after scanning is over is stale.
 			(Progress::Scanning { .. }, _) => {},
-			(
-				Progress::Verifying {
-					done,
-					total,
-					bytes_done,
-					bytes_total,
-					folder,
-				},
-				_,
-			) => {
-				*self = Self::Verifying(Transfer {
-					done,
-					total,
-					bytes_done,
-					bytes_total,
-					folder,
-				});
+			(Progress::Verifying(transfer), _) => {
+				*self = Self::Verifying(transfer);
 			},
-			(
-				Progress::Copying {
-					done,
-					total,
-					bytes_done,
-					bytes_total,
-					folder,
-				},
-				_,
-			) => {
-				*self = Self::Copying(Transfer {
-					done,
-					total,
-					bytes_done,
-					bytes_total,
-					folder,
-				});
-			},
+			(Progress::Copying(transfer), _) => *self = Self::Copying(transfer),
 		}
 	}
 
@@ -230,23 +174,23 @@ mod tests {
 		}
 
 		fn verifying(done: usize, bytes_done: u64) -> Self {
-			Self::Verifying {
+			Self::Verifying(Transfer {
 				done,
 				total: 4,
 				bytes_done,
 				bytes_total: 200,
 				folder: "2019".into(),
-			}
+			})
 		}
 
 		fn copying(done: usize, bytes_done: u64, bytes_total: u64) -> Self {
-			Self::Copying {
+			Self::Copying(Transfer {
 				done,
 				total: 4,
 				bytes_done,
 				bytes_total,
 				folder: "2019/Urlaub".into(),
-			}
+			})
 		}
 	}
 

@@ -3,6 +3,7 @@
 
 mod pair;
 mod recorder;
+mod watch;
 
 pub use pair::Pair;
 pub use recorder::Recorder;
