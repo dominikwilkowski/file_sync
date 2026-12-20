@@ -24,6 +24,13 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same branch or pull request makes a run that is still
+# going pointless, so it is stopped. A tag has a group of its own, which
+# keeps the tests of a release apart from those of main.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
 defaults:
   run:
     shell: bash
@@ -37,6 +44,15 @@ jobs:
     name: Format, lint and test
     # The app only builds on macOS, so the checks run there as well.
     runs-on: macos-26
+    # One commit is tested once. A release is usually tagged right after
+    # its commit lands on main, while the tests of main are still running:
+    # the tests of the tag then take over and stop those. It never goes the
+    # other way round, because a release waits for exactly these tests:
+    # should the tests of main start while those of a tag are running, they
+    # wait and run afterwards.
+    concurrency:
+      group: tests-of-${{ github.sha }}
+      cancel-in-progress: ${{ github.ref_type == 'tag' }}
     steps:
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
