@@ -1,0 +1,63 @@
+name: Tests
+
+# Checks formatting, lints with clippy and runs the tests. Runs on every push
+# to main and on pull requests against it, and the release workflow calls it
+# and waits for it before it builds anything.
+#
+# Everything this workflow runs is pinned:
+#   runner image    macos-26 (Apple Silicon), not macos-latest
+#   Xcode           DEVELOPER_DIR below
+#   Rust            rust-toolchain.toml, including rustfmt and clippy
+#   crates          Cargo.lock, enforced with --locked
+#   actions         full commit hashes, with the release they belong to
+
+on:
+  workflow_call:
+  push:
+    branches:
+      - main
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+
+jobs:
+  test:
+    name: Format, lint and test
+    # The app only builds on macOS, so the checks run there as well.
+    runs-on: macos-26
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: test-v0
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Lint with clippy
+        # Any warning fails the run. --all-features includes the screenshot
+        # tool, --all-targets the tests and examples.
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Run the tests
+        run: cargo test --locked

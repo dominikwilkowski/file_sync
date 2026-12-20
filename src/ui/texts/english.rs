@@ -49,8 +49,8 @@ impl Language for English {
 
 	fn role(&self, side: Side) -> &'static str {
 		match side {
-			Side::Source => "is only read",
-			Side::Target => "is written to",
+			Side::Source => "read only",
+			Side::Target => "write only",
 		}
 	}
 
@@ -380,8 +380,8 @@ mod tests {
 	fn the_two_sides_say_which_is_read_and_which_is_written() {
 		assert_eq!(English.side(Side::Source), "Source");
 		assert_eq!(English.side(Side::Target), "Target");
-		assert_eq!(English.role(Side::Source), "is only read");
-		assert_eq!(English.role(Side::Target), "is written to");
+		assert_eq!(English.role(Side::Source), "read only");
+		assert_eq!(English.role(Side::Target), "write only");
 	}
 
 	#[test]

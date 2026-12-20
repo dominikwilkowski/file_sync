@@ -60,7 +60,10 @@ without a warning, however it gets there.
 1. Set `version` in `Cargo.toml` and commit.
 2. Tag that commit with the same number and push the tag, e.g. `v1.2.3`.
 
-The workflow is `.github/workflows/release.yml`. It needs these repository
+The workflow is `.github/workflows/release.yml`. It first runs the checks in
+`.github/workflows/testing.yml` (formatting, clippy, tests) and only builds
+if they pass. The same checks run on every push to `main` and on pull
+requests. The release needs these repository
 secrets, which belong to the Apple developer team and can be shared with other
 apps:
 
