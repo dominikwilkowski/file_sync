@@ -1,0 +1,35 @@
+[package]
+name = "file_sync"
+version = "1.0.0"
+edition = "2024"
+description = "Compare two folders and copy what is missing from one to the other"
+
+[package.metadata.bundle]
+name = "file_sync"
+identifier = "com.dominikwilkowski.file-sync"
+icon = ["assets/icon.icns"]
+category = "public.app-category.utilities"
+
+[package.metadata.bundle.osx]
+info_plist_exts = ["assets/Info.ext.plist"]
+
+[dependencies]
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
+directories = "6"
+thiserror = "2"
+walkdir = "3"
+unicode-normalization = "0.1"
+
+[features]
+# Renders the screen in each of its states to PNG files without showing a
+# window. Used by `cargo run --example screenshots --features preview`.
+preview = ["gpui/test-support", "gpui_platform/test-support"]
+
+[[example]]
+name = "screenshots"
+required-features = ["preview"]
+
+[dev-dependencies]
+gpui = { version = "0.3", features = ["test-support"] }
+tempfile = "3"

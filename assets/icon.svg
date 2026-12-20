@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+	<defs>
+		<linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+			<stop offset="0" stop-color="#FFFFFF"/>
+			<stop offset="1" stop-color="#E6EAF0"/>
+		</linearGradient>
+		<linearGradient id="source" x1="0" y1="0" x2="0" y2="1">
+			<stop offset="0" stop-color="#2D93FF"/>
+			<stop offset="1" stop-color="#0071E3"/>
+		</linearGradient>
+		<linearGradient id="target" x1="0" y1="0" x2="0" y2="1">
+			<stop offset="0" stop-color="#F59A3C"/>
+			<stop offset="1" stop-color="#D9690F"/>
+		</linearGradient>
+	</defs>
+
+	<!-- The plate every macOS icon sits on. -->
+	<rect x="100" y="100" width="824" height="824" rx="186" fill="url(#plate)"/>
+	<rect x="100.500" y="100.500" width="823" height="823" rx="185.500"
+		fill="none" stroke="#000000" stroke-opacity="0.08"/>
+
+	<!-- Source folder, top left. -->
+	<path fill="url(#source)" d="M214 306c0-22 18-40 40-40h104c13 0 25 6 33 17l22
+		31h141c22 0 40 18 40 40v156c0 22-18 40-40 40H254c-22 0-40-18-40-40z"/>
+
+	<!-- Target folder, bottom right. -->
+	<path fill="url(#target)" d="M430 546c0-22 18-40 40-40h104c13 0 25 6 33 17l22
+		31h141c22 0 40 18 40 40v156c0 22-18 40-40 40H470c-22 0-40-18-40-40z"/>
+
+	<!-- The arrow from one into the other. -->
+	<circle cx="512" cy="512" r="92" fill="#FFFFFF"/>
+	<circle cx="512" cy="512" r="92" fill="none" stroke="#000000"
+		stroke-opacity="0.10" stroke-width="2"/>
+	<path fill="none" stroke="#1D1D1F" stroke-width="22" stroke-linecap="round"
+		stroke-linejoin="round" d="M474 474l76 76M550 494v56h-56"/>
+</svg>

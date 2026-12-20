@@ -1,0 +1,5 @@
+# The Rust version this project is built and released with. rustup picks it
+# up on its own, locally and in the release workflow.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
