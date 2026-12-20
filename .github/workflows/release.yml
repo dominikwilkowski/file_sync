@@ -1,0 +1,178 @@
+name: Release
+
+# Pushing a tag such as v1.2.3 tests, builds, signs and notarises
+# file_sync.app and publishes it as a GitHub release. The tag has to match
+# the version in Cargo.toml.
+#
+# Everything this workflow runs is pinned:
+#   runner image    macos-26 (Apple Silicon), not macos-latest
+#   Xcode           DEVELOPER_DIR below
+#   Rust            rust-toolchain.toml
+#   crates          Cargo.lock, enforced with --locked
+#   cargo-bundle    CARGO_BUNDLE_VERSION below
+#   actions         full commit hashes, with the release they belong to
+# GitHub offers no way to pin the exact build of a hosted runner image; the
+# major version is as far as it goes.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+# Nothing is allowed unless a job asks for it.
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  CARGO_BUNDLE_VERSION: "0.12.0"
+
+jobs:
+  test:
+    name: Lint and test
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: test-v0
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Run the tests
+        run: cargo test --locked
+
+  release:
+    name: Build, sign, notarise and publish
+    needs: test
+    runs-on: macos-26
+    permissions:
+      # Creating the release and attaching the app to it.
+      contents: write
+    env:
+      APP: target/release/bundle/osx/file_sync.app
+      # The updater looks for an asset of exactly this name.
+      ARCHIVE: file_sync.zip
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+
+      - name: Check that the tag matches the version in Cargo.toml
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: release-v0
+
+      - name: Install cargo-bundle
+        run: cargo install cargo-bundle --version "$CARGO_BUNDLE_VERSION" --locked
+
+      - name: Build the app
+        run: |
+          # --locked fails the build if Cargo.lock is out of date; the bundle
+          # step then reuses this build.
+          cargo build --release --locked
+          cargo bundle --release --format osx
+
+      - name: Put the signing certificate into a temporary keychain
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.PROD_MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.PROD_MACOS_CERTIFICATE_PWD }}
+          MACOS_CI_KEYCHAIN_PWD: ${{ secrets.PROD_MACOS_CI_KEYCHAIN_PWD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          certificate="$RUNNER_TEMP/certificate.p12"
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$certificate"
+
+          security create-keychain -p "$MACOS_CI_KEYCHAIN_PWD" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$MACOS_CI_KEYCHAIN_PWD" "$keychain"
+          security import "$certificate" -k "$keychain" -P "$MACOS_CERTIFICATE_PWD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$MACOS_CI_KEYCHAIN_PWD" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain"
+          rm "$certificate"
+
+      - name: Sign the app
+        env:
+          MACOS_CERTIFICATE_NAME: ${{ secrets.PROD_MACOS_CERTIFICATE_NAME }}
+        run: |
+          /usr/bin/codesign --force --options runtime --timestamp \
+            --keychain "$RUNNER_TEMP/signing.keychain-db" \
+            --sign "$MACOS_CERTIFICATE_NAME" "$APP"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$APP"
+
+      - name: Notarise the app and staple the ticket to it
+        env:
+          APPLE_ID: ${{ secrets.PROD_MACOS_NOTARIZATION_APPLE_ID }}
+          TEAM_ID: ${{ secrets.PROD_MACOS_NOTARIZATION_TEAM_ID }}
+          APP_PASSWORD: ${{ secrets.PROD_MACOS_NOTARIZATION_PWD }}
+        run: |
+          upload="$RUNNER_TEMP/notarise.zip"
+          result="$RUNNER_TEMP/notarisation.json"
+          credentials=(--apple-id "$APPLE_ID" --team-id "$TEAM_ID" --password "$APP_PASSWORD")
+          ditto -c -k --keepParent "$APP" "$upload"
+
+          # Judge by the reported status, and show Apple's log when it is not
+          # an acceptance, instead of trusting the exit code alone.
+          xcrun notarytool submit "$upload" "${credentials[@]}" --wait --output-format json > "$result" || true
+          outcome=$(jq -r '.status // "none"' "$result")
+          if [ "$outcome" != "Accepted" ]; then
+            echo "::error::Notarisation ended with status: $outcome"
+            cat "$result"
+            submission=$(jq -r '.id // empty' "$result")
+            if [ -n "$submission" ]; then
+              xcrun notarytool log "$submission" "${credentials[@]}" || true
+            fi
+            exit 1
+          fi
+
+          xcrun stapler staple "$APP"
+          xcrun stapler validate "$APP"
+
+      - name: Check that the finished app counts as notarised
+        run: /usr/bin/codesign --verify --deep --strict -R="notarized" --check-notarization "$APP"
+
+      - name: Pack the app
+        run: ditto -c -k --keepParent "$APP" "$ARCHIVE"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Published, not a draft: the updater only sees published releases.
+          gh release create "$GITHUB_REF_NAME" "$ARCHIVE" \
+            --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+
+      - name: Remove the temporary keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
