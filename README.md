@@ -2,7 +2,8 @@
 
 A small macOS app that compares two folders and copies what is missing from one
 to the other. Built for checking that a folder of photos and its backup on a NAS
-hold the same files. The interface is in German.
+hold the same files. The interface is in German on a German system and in
+English everywhere else.
 
 ![The result of a comparison](assets/screenshot.png)
 
@@ -13,7 +14,7 @@ hold the same files. The interface is in German.
   Hidden files (names starting with a dot) and system files are ignored.
 - **Copy**: after a comparison, copies missing and differing files from the
   source to the target. The source is only read and nothing is ever deleted.
-- `Vergleichen` judges files by path, size and date. `Gründlich prüfen` also
+- "Compare" judges files by path, size and date. "Check thoroughly" also
   reads every byte, which takes hours on large folders.
 - The two folders are remembered. If a drive is not connected, the app waits
   for it.
@@ -29,8 +30,19 @@ cargo fmt     # format with the project's rustfmt.toml
 ```
 
 `src/engine` scans, compares and copies and knows nothing about the screen.
-`src/ui` is the [GPUI](https://www.gpui.rs) screen; every German string is in
-`src/ui/texts.rs`.
+`src/ui` is the [GPUI](https://www.gpui.rs) screen.
+
+### Languages
+
+Every word the user reads is in `src/ui/texts`. A language is one type that
+implements the `Language` trait (`german.rs`, `english.rs`), so the compiler
+reports any phrase a language is missing. `Locale` picks the first of the
+user's preferred languages that the app speaks, and English otherwise.
+
+To add a language: add a file with a new type implementing `Language`, list
+it in `Locale::LANGUAGES`, and add a `localizations` table for it in
+`Cargo.toml`. That table holds the texts macOS shows when it asks for access
+to a folder, and tells macOS to show its own dialogs in that language.
 
 To look at every state of the screen without clicking through the app, render
 them to PNG files:

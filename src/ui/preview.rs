@@ -14,6 +14,7 @@ use gpui::{AppContext, VisualTestAppContext, px, size};
 use super::{
 	activity::{Activity, Scanned, Transfer},
 	screen::{FolderSlot, Phase, Screen},
+	texts::{Language, Locale},
 	theme::Theme,
 };
 use crate::engine::{
@@ -58,7 +59,7 @@ impl Scene {
 	const SOURCE: &str = "/Users/eltern/Bilder/Fotos";
 	const TARGET: &str = "/Volumes/NAS/Sicherung/Fotos";
 
-	fn screen(self) -> Screen {
+	fn screen(self, language: &'static dyn Language) -> Screen {
 		let source = FolderSlot::chosen(Self::SOURCE.into());
 		let target = FolderSlot::chosen(Self::TARGET.into());
 		let unhurried = Duration::ZERO;
@@ -145,7 +146,7 @@ impl Scene {
 				(source, target, Phase::Failed(gone), unhurried)
 			},
 		};
-		Screen::frozen(source, target, phase, running)
+		Screen::frozen(source, target, phase, running, language)
 	}
 
 	/// A scan part of the way through. `expected` is what an earlier
@@ -260,9 +261,9 @@ impl Preview {
 	/// How far into its animations each scene is captured.
 	const MOMENT: Duration = Duration::from_millis(700);
 
-	/// Renders every scene into `folder`, once at the size the window opens
-	/// with and once at the smallest it can be, and returns the files
-	/// written.
+	/// Renders every scene into `folder` in every language, once at the size
+	/// the window opens with and once at the smallest it can be, and returns
+	/// the files written.
 	pub fn render_all(folder: &Path) -> Result<Vec<PathBuf>, Box<dyn StdError>> {
 		fs::create_dir_all(folder)?;
 		let mut cx =
@@ -271,27 +272,35 @@ impl Preview {
 		let mut files = Vec::new();
 
 		for (number, scene) in Scene::ALL.into_iter().enumerate() {
-			for (suffix, (width, height)) in sizes {
-				let window = cx.open_offscreen_window(
-					size(px(width), px(height)),
-					|window, cx| {
-						window.set_rem_size(px(Theme::FONT_SIZE));
-						cx.new(|_| scene.screen())
-					},
-				)?;
-				cx.run_until_parked();
-				cx.advance_clock(Self::MOMENT);
+			for language in Locale::LANGUAGES {
+				for (suffix, (width, height)) in sizes {
+					let window = cx.open_offscreen_window(
+						size(px(width), px(height)),
+						|window, cx| {
+							window.set_rem_size(px(Theme::FONT_SIZE));
+							cx.new(|_| scene.screen(language))
+						},
+					)?;
+					cx.run_until_parked();
+					cx.advance_clock(Self::MOMENT);
 
-				let image = cx.update_window(window.into(), |_, window, cx| {
-					window.draw(cx).clear(cx);
-					window.render_to_image()
-				})??;
-				let name = format!("{:02}-{scene:?}{suffix}.png", number + 1);
-				let file = folder.join(name);
-				image.save(&file)?;
-				files.push(file);
+					let image = cx.update_window(window.into(), |_, window, cx| {
+						window.draw(cx).clear(cx);
+						window.render_to_image()
+					})??;
+					let name = format!(
+						"{:02}-{scene:?}-{}{suffix}.png",
+						number + 1,
+						language.code()
+					);
+					let file = folder.join(name);
+					image.save(&file)?;
+					files.push(file);
 
-				cx.update_window(window.into(), |_, window, _| window.remove_window())?;
+					cx.update_window(window.into(), |_, window, _| {
+						window.remove_window()
+					})?;
+				}
 			}
 		}
 		Ok(files)

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::texts::German;
+use super::texts::Language;
 use crate::engine::{Progress, Side};
 
 /// How far the scan of one folder has come.
@@ -131,16 +131,16 @@ impl Activity {
 	}
 
 	/// What is happening, as a heading.
-	pub fn headline(&self) -> &'static str {
+	pub fn headline(&self, language: &dyn Language) -> &'static str {
 		match self {
-			Self::Scanning { .. } => German::SCANNING,
-			Self::Verifying(_) => German::VERIFYING,
-			Self::Copying(_) => German::COPYING,
+			Self::Scanning { .. } => language.reading_folders(),
+			Self::Verifying(_) => language.checking_files(),
+			Self::Copying(_) => language.copying_files(),
 		}
 	}
 
 	/// The numbers and the folder being worked on, one line each.
-	pub fn details(&self) -> Vec<String> {
+	pub fn details(&self, language: &dyn Language) -> Vec<String> {
 		match self {
 			Self::Scanning {
 				source,
@@ -149,25 +149,25 @@ impl Activity {
 			} => vec![
 				match expected {
 					Some(expected) if self.found() < *expected => {
-						German::found_of(self.found(), *expected)
+						language.found_of(self.found(), *expected)
 					},
-					_ => German::found(self.found()),
+					_ => language.found(self.found()),
 				},
-				German::scanning(Side::Source, &source.folder),
-				German::scanning(Side::Target, &target.folder),
+				language.reading(Side::Source, &source.folder),
+				language.reading(Side::Target, &target.folder),
 			],
 			Self::Verifying(transfer) => vec![
-				German::verified(transfer.done, transfer.total),
-				German::current_folder(&transfer.folder),
+				language.verified(transfer.done, transfer.total),
+				language.current_folder(&transfer.folder),
 			],
 			Self::Copying(transfer) => vec![
-				German::copied_so_far(
+				language.copied_so_far(
 					transfer.done,
 					transfer.total,
 					transfer.bytes_done,
 					transfer.bytes_total,
 				),
-				German::current_folder(&transfer.folder),
+				language.current_folder(&transfer.folder),
 			],
 		}
 	}
@@ -211,6 +211,7 @@ impl Activity {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::ui::texts::German;
 
 	impl Activity {
 		fn after(mut self, events: impl IntoIterator<Item = Progress>) -> Self {
@@ -257,9 +258,9 @@ mod tests {
 			Progress::scanning(Side::Source, 25, "2019/Urlaub"),
 		]);
 
-		assert_eq!(activity.headline(), German::SCANNING);
+		assert_eq!(activity.headline(&German), German.reading_folders());
 		assert_eq!(
-			activity.details(),
+			activity.details(&German),
 			["32 Dateien gefunden", "Quelle: 2019/Urlaub", "Ziel: alt"]
 		);
 	}
@@ -277,7 +278,7 @@ mod tests {
 		]);
 
 		assert_eq!(activity.fraction(), Some(0.25));
-		assert_eq!(activity.details()[0], "50 von etwa 200 Dateien gelesen");
+		assert_eq!(activity.details(&German)[0], "50 von etwa 200 Dateien gelesen");
 	}
 
 	#[test]
@@ -289,7 +290,7 @@ mod tests {
 		)]);
 
 		assert!(activity.fraction().unwrap() < 1.0);
-		assert_eq!(activity.details()[0], "50 Dateien gefunden");
+		assert_eq!(activity.details(&German)[0], "50 Dateien gefunden");
 	}
 
 	#[test]
@@ -323,8 +324,11 @@ mod tests {
 			Progress::verifying(1, 50),
 		]);
 
-		assert_eq!(activity.headline(), German::VERIFYING);
-		assert_eq!(activity.details(), ["1 von 4 Dateien geprüft", "Ordner: 2019"]);
+		assert_eq!(activity.headline(&German), German.checking_files());
+		assert_eq!(
+			activity.details(&German),
+			["1 von 4 Dateien geprüft", "Ordner: 2019"]
+		);
 		assert_eq!(activity.fraction(), Some(0.25));
 	}
 
@@ -335,16 +339,16 @@ mod tests {
 			Progress::scanning(Side::Target, 99, "spät"),
 		]);
 
-		assert_eq!(activity.headline(), German::VERIFYING);
+		assert_eq!(activity.headline(&German), German.checking_files());
 	}
 
 	#[test]
 	fn copying_shows_files_bytes_and_the_folder() {
 		let activity = Activity::copying().after([Progress::copying(3, 150, 200)]);
 
-		assert_eq!(activity.headline(), German::COPYING);
+		assert_eq!(activity.headline(&German), German.copying_files());
 		assert_eq!(
-			activity.details(),
+			activity.details(&German),
 			[
 				"3 von 4 Dateien kopiert (150 Bytes von 200 Bytes)",
 				"Ordner: 2019/Urlaub"
@@ -355,7 +359,7 @@ mod tests {
 
 	#[test]
 	fn a_copy_that_has_not_started_is_at_zero() {
-		assert_eq!(Activity::copying().headline(), German::COPYING);
+		assert_eq!(Activity::copying().headline(&German), German.copying_files());
 		assert_eq!(Activity::copying().fraction(), Some(0.0));
 	}
 

@@ -15,7 +15,7 @@ use super::{
 	motion::{Connector, Motion},
 	remembered::Remembered,
 	screen::{Phase, Screen},
-	texts::German,
+	texts::{Language, Locale},
 	theme::Theme,
 	widgets::{Badge, Button, Hint, ProgressBar, Stat},
 };
@@ -49,10 +49,11 @@ impl Screen {
 		application().with_quit_mode(QuitMode::LastWindowClosed).run(
 			|cx: &mut App| {
 				let name = env!("CARGO_PKG_NAME");
+				let language = Locale::system();
 				cx.on_action(|_: &Quit, cx| cx.quit());
 				cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
 				cx.set_menus([
-					Menu::new(name).items([MenuItem::action(German::QUIT, Quit)])
+					Menu::new(name).items([MenuItem::action(language.quit(), Quit)])
 				]);
 
 				let (width, height) = Theme::WINDOW;
@@ -69,7 +70,7 @@ impl Screen {
 				};
 				cx.open_window(options, |window, cx| {
 					window.set_rem_size(px(Theme::FONT_SIZE));
-					cx.new(|cx| Screen::new(Remembered::config_file(), cx))
+					cx.new(|cx| Screen::new(Remembered::config_file(), language, cx))
 				})
 				.detach_and_log_err(cx);
 				cx.activate(true);
@@ -106,9 +107,9 @@ impl Screen {
 			Side::Target => ("choose-target", "pulse-target"),
 		};
 		let choose = if slot.path.is_some() {
-			German::CHANGE_FOLDER
+			self.language.change_folder()
 		} else {
-			German::CHOOSE_FOLDER
+			self.language.choose_folder()
 		};
 
 		let heading = div()
@@ -120,12 +121,16 @@ impl Screen {
 					.text_xl()
 					.font_weight(FontWeight::BOLD)
 					.text_color(rgb(color))
-					.child(German::side(side)),
+					.child(self.language.side(side)),
 			)
-			.child(div().text_color(rgb(Theme::MUTED)).child(German::role(side)));
+			.child(
+				div().text_color(rgb(Theme::MUTED)).child(self.language.role(side)),
+			);
 
 		let name = match &slot.path {
-			None => div().text_color(rgb(Theme::MUTED)).child(German::NO_FOLDER),
+			None => {
+				div().text_color(rgb(Theme::MUTED)).child(self.language.no_folder())
+			},
 			Some(path) => {
 				let name = path.file_name().unwrap_or(path.as_os_str());
 				div()
@@ -184,7 +189,7 @@ impl Screen {
 					div()
 						.font_weight(FontWeight::SEMIBOLD)
 						.text_color(rgb(Theme::DANGER))
-						.child(German::NOT_CONNECTED),
+						.child(self.language.not_connected()),
 				)
 			});
 
@@ -223,17 +228,17 @@ impl Screen {
 		let ready = self.can_compare();
 		let idle = matches!(self.phase, Phase::Idle);
 		let label = if idle {
-			German::COMPARE
+			self.language.compare()
 		} else {
-			German::COMPARE_AGAIN
+			self.language.compare_again()
 		};
 		let hint = if self.source.is_disconnected() || self.target.is_disconnected()
 		{
-			Some(German::HINT_CONNECT)
+			Some(self.language.hint_connect())
 		} else if !ready {
-			Some(German::HINT_CHOOSE_BOTH)
+			Some(self.language.hint_choose_both())
 		} else if idle {
-			Some(German::HINT_MODES)
+			Some(self.language.hint_modes())
 		} else {
 			None
 		};
@@ -257,12 +262,15 @@ impl Screen {
 							),
 					)
 					.child(
-						Button::new("compare-thoroughly", German::COMPARE_THOROUGHLY)
-							.compact(!primary)
-							.enabled(ready)
-							.on_click(
-								cx.listener(|this, _, _, cx| this.compare(Mode::Thorough, cx)),
-							),
+						Button::new(
+							"compare-thoroughly",
+							self.language.compare_thoroughly(),
+						)
+						.compact(!primary)
+						.enabled(ready)
+						.on_click(
+							cx.listener(|this, _, _, cx| this.compare(Mode::Thorough, cx)),
+						),
 					),
 			)
 			.when_some(hint, |buttons, hint| {
@@ -274,9 +282,9 @@ impl Screen {
 
 	/// Progress of running work, and the way out of it.
 	fn working(&self, activity: &Activity, cx: &mut Context<Self>) -> AnyElement {
-		let mut details = activity.details().into_iter();
+		let mut details = activity.details(self.language).into_iter();
 		let numbers = details.next();
-		let remaining = self.remaining().map(German::remaining);
+		let remaining = self.remaining().map(|time| self.language.remaining(time));
 
 		Self::panel()
 			.flex()
@@ -287,7 +295,7 @@ impl Screen {
 				div()
 					.text_2xl()
 					.font_weight(FontWeight::SEMIBOLD)
-					.child(activity.headline()),
+					.child(activity.headline(self.language)),
 			)
 			.child(ProgressBar::new(activity.fraction()))
 			.child(
@@ -320,7 +328,7 @@ impl Screen {
 			)
 			.child(
 				div().flex().child(
-					Button::new("cancel", German::CANCEL)
+					Button::new("cancel", self.language.cancel())
 						.on_click(cx.listener(|this, _, _, _| this.cancel())),
 				),
 			)
@@ -333,7 +341,10 @@ impl Screen {
 		let files = diff.to_copy().count();
 
 		let findings = if diff.findings.is_empty() {
-			Self::verdict(German::ALL_IDENTICAL, German::ALL_IDENTICAL_DETAIL)
+			Self::verdict(
+				self.language.all_identical(),
+				self.language.all_identical_detail(),
+			)
 		} else {
 			self.differences(diff.findings.len(), cx)
 		};
@@ -345,11 +356,14 @@ impl Screen {
 				.items_center()
 				.gap_3()
 				.child(
-					Button::new("copy", German::copy_button(files, diff.bytes_to_copy()))
-						.primary(true)
-						.on_click(
-							cx.listener(|this, _, window, cx| this.confirm_copy(window, cx)),
-						),
+					Button::new(
+						"copy",
+						self.language.copy_button(files, diff.bytes_to_copy()),
+					)
+					.primary(true)
+					.on_click(
+						cx.listener(|this, _, window, cx| this.confirm_copy(window, cx)),
+					),
 				)
 				.child(self.compare_buttons(false, cx))
 				.into_any_element()
@@ -385,10 +399,10 @@ impl Screen {
 					id,
 					Theme::icon(change),
 					Theme::change(change),
-					German::status(change),
+					self.language.status(change),
 				),
-				German::count(diff.count(change)),
-				German::change(change),
+				self.language.count(diff.count(change)),
+				self.language.change(change),
 			)
 		};
 		let nothing_to_copy =
@@ -408,10 +422,10 @@ impl Screen {
 					"identical",
 					Theme::IDENTICAL_ICON,
 					Theme::SUCCESS,
-					German::IDENTICAL_STATUS,
+					self.language.identical_status(),
 				),
-				German::count(diff.identical),
-				German::IDENTICAL,
+				self.language.count(diff.identical),
+				self.language.identical(),
 			))
 			.child(stat("missing", Change::MissingInTarget))
 			.child(stat("different", Change::Different))
@@ -419,11 +433,15 @@ impl Screen {
 			.when(nothing_to_copy, |summary| {
 				summary.child(Self::note(
 					Theme::SUCCESS,
-					German::NOTHING_MISSING,
-					[German::NOTHING_MISSING_DETAIL.to_owned()],
+					self.language.nothing_missing(),
+					[self.language.nothing_missing_detail().to_owned()],
 				))
 			})
-			.children(self.problems(&diff.problems, German::unreadable, 1))
+			.children(self.problems(
+				&diff.problems,
+				self.language.unreadable(diff.problems.len()),
+				1,
+			))
 	}
 
 	/// The scrolling list of everything that differs.
@@ -436,7 +454,8 @@ impl Screen {
 					return Vec::new();
 				};
 				let visible = diff.findings.get(range.clone()).unwrap_or_default();
-				range.zip(visible).map(FindingRow::new).collect()
+				let language = this.language;
+				range.zip(visible).map(|row| FindingRow::new(row, language)).collect()
 			}),
 		);
 		Self::panel()
@@ -501,7 +520,7 @@ impl Screen {
 	fn problems(
 		&self,
 		errors: &[Error],
-		headline: fn(usize) -> String,
+		headline: String,
 		shown: usize,
 	) -> Option<Div> {
 		if errors.is_empty() {
@@ -511,13 +530,13 @@ impl Screen {
 		let mut lines: Vec<_> = errors
 			.iter()
 			.take(shown)
-			.map(|error| German::describe(error, folders))
+			.map(|error| self.language.describe(error, folders))
 			.collect();
 		// With a single example the count in the headline says enough.
 		if errors.len() > shown && shown > 1 {
-			lines.push(German::more(errors.len() - shown));
+			lines.push(self.language.more(errors.len() - shown));
 		}
-		Some(Self::note(Theme::DANGER, headline(errors.len()), lines))
+		Some(Self::note(Theme::DANGER, headline, lines))
 	}
 
 	/// What a sync did.
@@ -528,12 +547,12 @@ impl Screen {
 			.gap_4()
 			.child(Self::note(
 				Theme::SUCCESS,
-				German::copied(report.copied, report.bytes),
-				[German::NOTHING_DELETED.to_owned()],
+				self.language.copied(report.copied, report.bytes),
+				[self.language.nothing_deleted().to_owned()],
 			))
 			.children(self.problems(
 				&report.failed,
-				German::not_copied,
+				self.language.not_copied(report.failed.len()),
 				Self::FAILURES_SHOWN,
 			))
 			.child(self.compare_buttons(true, cx))
@@ -548,8 +567,8 @@ impl Screen {
 			.gap_4()
 			.child(Self::note(
 				Theme::DANGER,
-				German::FAILED,
-				[German::describe(error, self.folders())],
+				self.language.failed(),
+				[self.language.describe(error, self.folders())],
 			))
 			.child(self.compare_buttons(true, cx))
 			.into_any_element()
@@ -585,17 +604,19 @@ struct FindingRow {
 	/// Set for a whole folder: how many files it holds.
 	contents: Option<SharedString>,
 	change: Change,
-	size: u64,
+	/// What the status sign stands for.
+	status: SharedString,
+	size: SharedString,
 }
 
 impl FindingRow {
-	fn new((index, finding): (usize, &Finding)) -> Self {
+	fn new((index, finding): (usize, &Finding), language: &dyn Language) -> Self {
 		let (path, hint, contents) = match finding.extent {
 			Extent::File => (finding.path.clone(), finding.path.clone(), None),
 			Extent::Folder { files } => {
 				let path = format!("{}/", finding.path);
-				let hint = format!("{path} ({})", German::whole_folder(files));
-				(path, hint, Some(German::files(files)))
+				let hint = format!("{path} ({})", language.whole_folder(files));
+				(path, hint, Some(language.files(files)))
 			},
 		};
 		Self {
@@ -604,7 +625,8 @@ impl FindingRow {
 			hint: hint.into(),
 			contents: contents.map(SharedString::from),
 			change: finding.change,
-			size: finding.size,
+			status: language.status(finding.change).into(),
+			size: language.size(finding.size).into(),
 		}
 	}
 }
@@ -623,7 +645,7 @@ impl RenderOnce for FindingRow {
 				("status", self.index),
 				Theme::icon(self.change),
 				Theme::change(self.change),
-				German::status(self.change),
+				self.status,
 			))
 			.child(
 				div()
@@ -654,7 +676,7 @@ impl RenderOnce for FindingRow {
 					.min_w(rems(4.5))
 					.text_right()
 					.text_color(rgb(Theme::MUTED))
-					.child(German::size(self.size)),
+					.child(self.size),
 			)
 	}
 }

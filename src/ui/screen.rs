@@ -16,7 +16,7 @@ use gpui::{AppContext, Context, PathPromptOptions, PromptLevel, Task, Window};
 use super::{
 	activity::Activity,
 	remembered::Remembered,
-	texts::{Folders, German},
+	texts::{Folders, Language},
 };
 use crate::engine::{
 	Change, Diff, Error, Mode, Progress, Report, Side, SyncReport,
@@ -123,6 +123,8 @@ struct Job {
 }
 
 pub struct Screen {
+	/// The language everything on the screen is worded in.
+	pub(super) language: &'static dyn Language,
 	pub(super) source: FolderSlot,
 	pub(super) target: FolderSlot,
 	pub(super) phase: Phase,
@@ -139,10 +141,15 @@ impl Screen {
 	const REFRESH: Duration = Duration::from_millis(100);
 
 	/// Starts with the folders of the last session, if a file is given.
-	pub fn new(remembered_file: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+	pub fn new(
+		remembered_file: Option<PathBuf>,
+		language: &'static dyn Language,
+		cx: &mut Context<Self>,
+	) -> Self {
 		let remembered =
 			remembered_file.as_deref().map(Remembered::load).unwrap_or_default();
 		Self {
+			language,
 			source: FolderSlot::remembered(
 				remembered.source,
 				remembered.source_files,
@@ -244,7 +251,7 @@ impl Screen {
 			files: false,
 			directories: true,
 			multiple: false,
-			prompt: Some(German::CHOOSE_FOLDER.into()),
+			prompt: Some(self.language.choose_folder().into()),
 		});
 		cx.spawn(async move |this, cx| {
 			let Ok(Ok(Some(folders))) = picked.await else {
@@ -324,9 +331,9 @@ impl Screen {
 		let replaced = diff.count(Change::Different);
 		let answer = window.prompt(
 			PromptLevel::Info,
-			&German::confirm_title(files),
-			Some(&German::confirm_detail(&diff.source, &diff.target, replaced)),
-			&[German::COPY, German::CANCEL],
+			&self.language.confirm_title(files),
+			Some(&self.language.confirm_detail(&diff.source, &diff.target, replaced)),
+			&[self.language.copy(), self.language.cancel()],
 			cx,
 		);
 		cx.spawn(async move |this, cx| {
@@ -440,6 +447,7 @@ impl Screen {
 		target: FolderSlot,
 		phase: Phase,
 		running: Duration,
+		language: &'static dyn Language,
 	) -> Self {
 		let job = match &phase {
 			Phase::Working(activity) => Some(Job {
@@ -453,6 +461,7 @@ impl Screen {
 			_ => None,
 		};
 		Self {
+			language,
 			source,
 			target,
 			phase,
@@ -470,7 +479,10 @@ mod tests {
 	use gpui::{Entity, TestAppContext, VisualTestContext};
 
 	use super::*;
-	use crate::engine::tests::Pair;
+	use crate::{
+		engine::tests::Pair,
+		ui::texts::{English, German},
+	};
 
 	/// Two folders and the file that remembers them.
 	struct Desk {
@@ -515,7 +527,7 @@ mod tests {
 		) -> (Entity<Screen>, &'a mut VisualTestContext) {
 			let file = self.file.clone();
 			let (screen, cx) =
-				cx.add_window_view(|_, cx| Screen::new(Some(file), cx));
+				cx.add_window_view(|_, cx| Screen::new(Some(file), &German, cx));
 			cx.run_until_parked();
 			(screen, cx)
 		}
@@ -794,10 +806,33 @@ mod tests {
 		screen.update_in(cx, |screen, window, cx| screen.confirm_copy(window, cx));
 
 		let (question, detail) = cx.pending_prompt().unwrap();
-		assert_eq!(question, German::confirm_title(1));
+		assert_eq!(question, German.confirm_title(1));
 		assert!(detail.contains(desk.pair.source.to_str().unwrap()));
 		assert!(detail.contains(desk.pair.target.to_str().unwrap()));
 		assert!(!desk.pair.target.join("a.jpg").exists(), "nothing copied yet");
+	}
+
+	#[gpui::test]
+	fn the_screen_speaks_the_language_it_is_given(cx: &mut TestAppContext) {
+		let desk = Desk::remembering_both();
+		desk.pair.in_source("a.jpg", b"photo");
+		let file = desk.file.clone();
+		let (screen, cx) =
+			cx.add_window_view(|_, cx| Screen::new(Some(file), &English, cx));
+		cx.run_until_parked();
+		screen.update(cx, |screen, cx| screen.compare(Mode::Quick, cx));
+		cx.run_until_parked();
+
+		screen.update_in(cx, |screen, window, cx| screen.confirm_copy(window, cx));
+
+		let (question, detail) = cx.pending_prompt().unwrap();
+		assert_eq!(question, "Copy 1 file to the target?");
+		assert!(detail.starts_with("From: "), "{detail}");
+		cx.simulate_prompt_answer("Copy");
+		cx.run_until_parked();
+		screen.read_with(cx, |screen, _| {
+			assert!(matches!(screen.phase, Phase::Copied(_)));
+		});
 	}
 
 	#[gpui::test]
@@ -809,7 +844,7 @@ mod tests {
 		cx.run_until_parked();
 
 		screen.update_in(cx, |screen, window, cx| screen.confirm_copy(window, cx));
-		cx.simulate_prompt_answer(German::COPY);
+		cx.simulate_prompt_answer(German.copy());
 		cx.run_until_parked();
 
 		screen.read_with(cx, |screen, _| {
@@ -829,7 +864,7 @@ mod tests {
 		cx.run_until_parked();
 
 		screen.update_in(cx, |screen, window, cx| screen.confirm_copy(window, cx));
-		cx.simulate_prompt_answer(German::CANCEL);
+		cx.simulate_prompt_answer(German.cancel());
 		cx.run_until_parked();
 
 		screen.read_with(cx, |screen, _| {

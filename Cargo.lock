@@ -1312,6 +1312,7 @@ dependencies = [
  "directories",
  "gpui",
  "gpui_platform",
+ "sys-locale",
  "tempfile",
  "thiserror 2.0.21",
  "unicode-normalization",

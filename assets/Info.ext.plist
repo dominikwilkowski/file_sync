@@ -1,10 +1,10 @@
 	<key>NSNetworkVolumesUsageDescription</key>
-	<string>file_sync vergleicht und kopiert Dateien in den Ordnern, die Sie auswählen, auch auf Netzlaufwerken.</string>
+	<string>file_sync compares and copies files in the folders you choose, including on network drives.</string>
 	<key>NSRemovableVolumesUsageDescription</key>
-	<string>file_sync vergleicht und kopiert Dateien in den Ordnern, die Sie auswählen, auch auf externen Laufwerken.</string>
+	<string>file_sync compares and copies files in the folders you choose, including on external drives.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
-	<string>file_sync vergleicht und kopiert Dateien in den Ordnern, die Sie auswählen.</string>
+	<string>file_sync compares and copies files in the folders you choose.</string>
 	<key>NSDesktopFolderUsageDescription</key>
-	<string>file_sync vergleicht und kopiert Dateien in den Ordnern, die Sie auswählen.</string>
+	<string>file_sync compares and copies files in the folders you choose.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
-	<string>file_sync vergleicht und kopiert Dateien in den Ordnern, die Sie auswählen.</string>
+	<string>file_sync compares and copies files in the folders you choose.</string>

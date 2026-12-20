@@ -13,10 +13,28 @@ category = "public.app-category.utilities"
 [package.metadata.bundle.osx]
 info_plist_exts = ["assets/Info.ext.plist"]
 
+# What macOS says when it asks for access to a folder, per language. Having
+# both tables also tells macOS which languages the app speaks, so that its own
+# dialogs (the folder picker, the copy confirmation) match the app.
+[package.metadata.bundle.osx.localizations.en]
+NSNetworkVolumesUsageDescription = "file_sync compares and copies files in the folders you choose, including on network drives."
+NSRemovableVolumesUsageDescription = "file_sync compares and copies files in the folders you choose, including on external drives."
+NSDocumentsFolderUsageDescription = "file_sync compares and copies files in the folders you choose."
+NSDesktopFolderUsageDescription = "file_sync compares and copies files in the folders you choose."
+NSDownloadsFolderUsageDescription = "file_sync compares and copies files in the folders you choose."
+
+[package.metadata.bundle.osx.localizations.de]
+NSNetworkVolumesUsageDescription = "file_sync vergleicht und kopiert Dateien in den Ordnern, die Sie auswählen, auch auf Netzlaufwerken."
+NSRemovableVolumesUsageDescription = "file_sync vergleicht und kopiert Dateien in den Ordnern, die Sie auswählen, auch auf externen Laufwerken."
+NSDocumentsFolderUsageDescription = "file_sync vergleicht und kopiert Dateien in den Ordnern, die Sie auswählen."
+NSDesktopFolderUsageDescription = "file_sync vergleicht und kopiert Dateien in den Ordnern, die Sie auswählen."
+NSDownloadsFolderUsageDescription = "file_sync vergleicht und kopiert Dateien in den Ordnern, die Sie auswählen."
+
 [dependencies]
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
 directories = "6"
+sys-locale = "0.3"
 thiserror = "2"
 walkdir = "3"
 unicode-normalization = "0.1"
