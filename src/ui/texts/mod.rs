@@ -17,7 +17,10 @@ pub use german::German;
 pub use locale::Locale;
 pub use numbers::Numbers;
 
-use crate::engine::{Change, Error, Side};
+use crate::{
+	engine::{Change, Error, Side},
+	update::{Error as UpdateError, Version},
+};
 
 /// The two folders the user chose. Paths below them are shown relative to
 /// them, the way the user thinks of them.
@@ -129,6 +132,29 @@ pub trait Language {
 	/// Why the operating system refused, in words a non-technical reader
 	/// knows.
 	fn reason(&self, error: &io::Error) -> String;
+
+	// Updates and the About window
+	/// The name of the About window: "About file_sync".
+	fn about(&self, app: &str) -> String;
+	/// "Version 1.2.3".
+	fn version(&self, version: Version) -> String;
+	fn check_for_updates(&self) -> &'static str;
+	fn checking_for_updates(&self) -> &'static str;
+	fn up_to_date(&self) -> &'static str;
+	fn update_available(&self, version: Version) -> String;
+	/// The button that installs an update.
+	fn update_now(&self) -> &'static str;
+	/// The button that opens the download page instead, for a copy of the
+	/// app that cannot replace itself.
+	fn download_update(&self) -> &'static str;
+	fn update_later(&self) -> &'static str;
+	fn installing_update(&self, version: Version) -> String;
+	/// Why an update cannot start while work is running.
+	fn update_waits(&self) -> &'static str;
+	fn update_failed(&self) -> &'static str;
+	fn try_again(&self) -> &'static str;
+	/// Turns an updater error into a sentence for the user.
+	fn describe_update(&self, error: &UpdateError) -> String;
 
 	/// A whole number with this language's thousands separators.
 	fn count(&self, number: usize) -> String {

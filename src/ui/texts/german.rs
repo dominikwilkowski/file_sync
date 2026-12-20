@@ -1,7 +1,10 @@
 use std::{io, path::Path, time::Duration};
 
 use super::{Folders, Language, Numbers};
-use crate::engine::{Change, Error, Side};
+use crate::{
+	engine::{Change, Error, Side},
+	update::{Error as UpdateError, Version},
+};
 
 /// The German wording of the app.
 pub struct German;
@@ -303,6 +306,89 @@ impl Language for German {
 				"Die Verbindung zum Laufwerk wurde unterbrochen.".into()
 			},
 			_ => format!("Unerwarteter Fehler: {error}."),
+		}
+	}
+
+	fn about(&self, app: &str) -> String {
+		format!("Über {app}")
+	}
+
+	fn version(&self, version: Version) -> String {
+		format!("Version {version}")
+	}
+
+	fn check_for_updates(&self) -> &'static str {
+		"Nach Updates suchen"
+	}
+
+	fn checking_for_updates(&self) -> &'static str {
+		"Suche nach Updates …"
+	}
+
+	fn up_to_date(&self) -> &'static str {
+		"Das ist die neueste Version."
+	}
+
+	fn update_available(&self, version: Version) -> String {
+		format!("Version {version} ist verfügbar")
+	}
+
+	fn update_now(&self) -> &'static str {
+		"Aktualisieren"
+	}
+
+	fn download_update(&self) -> &'static str {
+		"Herunterladen"
+	}
+
+	fn update_later(&self) -> &'static str {
+		"Später"
+	}
+
+	fn installing_update(&self, version: Version) -> String {
+		format!("Version {version} wird installiert …")
+	}
+
+	fn update_waits(&self) -> &'static str {
+		"Erst möglich, wenn der laufende Vorgang fertig ist."
+	}
+
+	fn update_failed(&self) -> &'static str {
+		"Das Update hat nicht geklappt"
+	}
+
+	fn try_again(&self) -> &'static str {
+		"Erneut versuchen"
+	}
+
+	fn describe_update(&self, error: &UpdateError) -> String {
+		match error {
+			UpdateError::Unreachable(_) => {
+				"Die Update-Seite ist nicht erreichbar. Besteht eine \
+				 Internetverbindung?"
+					.into()
+			},
+			UpdateError::BadResponse => {
+				"Die Update-Seite hat unerwartet geantwortet. Bitte später erneut \
+				 versuchen."
+					.into()
+			},
+			UpdateError::NotInstallable => {
+				"Diese Kopie der App kann sich nicht selbst aktualisieren. Bitte \
+				 die neue Version herunterladen."
+					.into()
+			},
+			UpdateError::Untrusted => {
+				"Das Update stammt nicht vom Herausgeber dieser App und wurde \
+				 nicht installiert."
+					.into()
+			},
+			UpdateError::Write { source, .. } => {
+				format!("Die App konnte nicht ersetzt werden. {}", self.reason(source))
+			},
+			UpdateError::Tool { tool } => {
+				format!("Ein Schritt der Installation ist fehlgeschlagen ({tool}).")
+			},
 		}
 	}
 }
@@ -622,5 +708,64 @@ mod tests {
 	#[test]
 	fn cancelling_is_described_without_alarm() {
 		assert!(German.describe_plain(&Error::Cancelled).contains("abgebrochen"));
+	}
+
+	#[test]
+	fn the_about_window_is_worded_in_german() {
+		assert_eq!(German.about("file_sync"), "Über file_sync");
+		assert_eq!(German.version(Version::of(1, 2, 3)), "Version 1.2.3");
+		assert_eq!(German.check_for_updates(), "Nach Updates suchen");
+		assert_eq!(German.checking_for_updates(), "Suche nach Updates …");
+		assert_eq!(German.up_to_date(), "Das ist die neueste Version.");
+	}
+
+	#[test]
+	fn an_update_is_offered_in_german() {
+		assert_eq!(
+			German.update_available(Version::of(1, 2, 0)),
+			"Version 1.2.0 ist verfügbar"
+		);
+		assert_eq!(German.update_now(), "Aktualisieren");
+		assert_eq!(German.download_update(), "Herunterladen");
+		assert_eq!(German.update_later(), "Später");
+		assert_eq!(
+			German.installing_update(Version::of(1, 2, 0)),
+			"Version 1.2.0 wird installiert …"
+		);
+		assert!(German.update_waits().contains("laufende Vorgang"));
+		assert_eq!(German.update_failed(), "Das Update hat nicht geklappt");
+		assert_eq!(German.try_again(), "Erneut versuchen");
+	}
+
+	#[test]
+	fn every_update_problem_is_explained() {
+		let unreachable = UpdateError::Unreachable("dns".into());
+		let unwritable = UpdateError::Write {
+			path: PathBuf::from("/Applications/file_sync.app"),
+			source: io::ErrorKind::PermissionDenied.into(),
+		};
+		let tool = UpdateError::Tool { tool: "ditto" };
+
+		assert!(
+			German.describe_update(&unreachable).contains("Internetverbindung")
+		);
+		assert!(
+			German.describe_update(&UpdateError::BadResponse).contains("unerwartet")
+		);
+		assert!(
+			German
+				.describe_update(&UpdateError::NotInstallable)
+				.contains("herunterladen")
+		);
+		assert!(
+			German
+				.describe_update(&UpdateError::Untrusted)
+				.contains("nicht vom Herausgeber")
+		);
+		assert_eq!(
+			German.describe_update(&unwritable),
+			"Die App konnte nicht ersetzt werden. Keine Berechtigung."
+		);
+		assert!(German.describe_update(&tool).contains("ditto"));
 	}
 }

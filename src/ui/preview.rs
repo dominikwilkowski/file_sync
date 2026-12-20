@@ -9,17 +9,74 @@ use std::{
 	time::Duration,
 };
 
-use gpui::{AppContext, VisualTestAppContext, px, size};
+use gpui::{
+	AppContext, Context, Entity, Pixels, Render, Size, VisualTestAppContext, px,
+	size,
+};
 
 use super::{
+	about::About,
 	activity::{Activity, Scanned, Transfer},
 	screen::{FolderSlot, Phase, Screen},
 	texts::{Language, Locale},
 	theme::Theme,
+	update_center::{UpdateCenter, UpdateState},
 };
-use crate::engine::{
-	Change, Diff, DiffEntry, Error, Extent, Finding, SyncReport,
+use crate::{
+	engine::{Change, Diff, DiffEntry, Error, Extent, Finding, SyncReport},
+	update::{Error as UpdateError, Release, Version},
 };
+
+/// A state of the update centre worth looking at.
+#[derive(Debug, Clone, Copy)]
+enum Updates {
+	Quiet,
+	Checking,
+	UpToDate,
+	CheckFailed,
+	Offered,
+	OfferedWhileBusy,
+	OfferedByDownload,
+	Installing,
+	InstallFailed,
+}
+
+impl Updates {
+	const ALL: [Self; 9] = [
+		Self::Quiet,
+		Self::Checking,
+		Self::UpToDate,
+		Self::CheckFailed,
+		Self::Offered,
+		Self::OfferedWhileBusy,
+		Self::OfferedByDownload,
+		Self::Installing,
+		Self::InstallFailed,
+	];
+
+	fn center(self) -> UpdateCenter {
+		let release = Release {
+			version: Version::parse("1.2.0").expect("a plain version"),
+		};
+		let offline = || UpdateError::Unreachable("no network".into());
+		let (state, installable, busy) = match self {
+			Self::Quiet => (UpdateState::Quiet, true, false),
+			Self::Checking => (UpdateState::Checking, true, false),
+			Self::UpToDate => (UpdateState::UpToDate, true, false),
+			Self::CheckFailed => (UpdateState::CheckFailed(offline()), true, false),
+			Self::Offered => (UpdateState::Available(release), true, false),
+			Self::OfferedWhileBusy => (UpdateState::Available(release), true, true),
+			Self::OfferedByDownload => {
+				(UpdateState::Available(release), false, false)
+			},
+			Self::Installing => (UpdateState::Installing(release), true, false),
+			Self::InstallFailed => {
+				(UpdateState::InstallFailed(release, offline()), true, false)
+			},
+		};
+		UpdateCenter::frozen(state, installable, busy)
+	}
+}
 
 /// One state of the screen worth looking at.
 #[derive(Debug, Clone, Copy)]
@@ -59,7 +116,12 @@ impl Scene {
 	const SOURCE: &str = "/Users/eltern/Bilder/Fotos";
 	const TARGET: &str = "/Volumes/NAS/Sicherung/Fotos";
 
-	fn screen(self, language: &'static dyn Language) -> Screen {
+	fn screen(
+		self,
+		language: &'static dyn Language,
+		updates: Entity<UpdateCenter>,
+		cx: &mut Context<Screen>,
+	) -> Screen {
 		let source = FolderSlot::chosen(Self::SOURCE.into());
 		let target = FolderSlot::chosen(Self::TARGET.into());
 		let unhurried = Duration::ZERO;
@@ -146,7 +208,7 @@ impl Scene {
 				(source, target, Phase::Failed(gone), unhurried)
 			},
 		};
-		Screen::frozen(source, target, phase, running, language)
+		Screen::frozen(source, target, phase, running, language, updates, cx)
 	}
 
 	/// A scan part of the way through. `expected` is what an earlier
@@ -261,48 +323,83 @@ impl Preview {
 	/// How far into its animations each scene is captured.
 	const MOMENT: Duration = Duration::from_millis(700);
 
-	/// Renders every scene into `folder` in every language, once at the size
-	/// the window opens with and once at the smallest it can be, and returns
-	/// the files written.
+	/// The main screen with an update note on it, in the states where the
+	/// note matters.
+	const WITH_UPDATES: [(Scene, Updates); 5] = [
+		(Scene::Differences, Updates::Offered),
+		(Scene::Copying, Updates::OfferedWhileBusy),
+		(Scene::Ready, Updates::OfferedByDownload),
+		(Scene::Ready, Updates::Installing),
+		(Scene::Ready, Updates::InstallFailed),
+	];
+
+	/// Renders the main screen and the About window into `folder`, in every
+	/// state and every language, and returns the files written. The main
+	/// screen is rendered at the size the window opens with and at the
+	/// smallest it can be.
 	pub fn render_all(folder: &Path) -> Result<Vec<PathBuf>, Box<dyn StdError>> {
 		fs::create_dir_all(folder)?;
 		let mut cx =
 			VisualTestAppContext::new(gpui_platform::current_platform(false));
 		let sizes = [("", Theme::WINDOW), ("-small", Theme::WINDOW_MIN)];
+		let quiet = Scene::ALL.map(|scene| (scene, Updates::Quiet));
+		let screens = quiet.into_iter().chain(Self::WITH_UPDATES);
 		let mut files = Vec::new();
 
-		for (number, scene) in Scene::ALL.into_iter().enumerate() {
+		for (number, (scene, updates)) in screens.enumerate() {
 			for language in Locale::LANGUAGES {
 				for (suffix, (width, height)) in sizes {
-					let window = cx.open_offscreen_window(
-						size(px(width), px(height)),
-						|window, cx| {
-							window.set_rem_size(px(Theme::FONT_SIZE));
-							cx.new(|_| scene.screen(language))
-						},
-					)?;
-					cx.run_until_parked();
-					cx.advance_clock(Self::MOMENT);
-
-					let image = cx.update_window(window.into(), |_, window, cx| {
-						window.draw(cx).clear(cx);
-						window.render_to_image()
-					})??;
-					let name = format!(
-						"{:02}-{scene:?}-{}{suffix}.png",
-						number + 1,
-						language.code()
-					);
-					let file = folder.join(name);
-					image.save(&file)?;
-					files.push(file);
-
-					cx.update_window(window.into(), |_, window, _| {
-						window.remove_window()
+					let name = match updates {
+						Updates::Quiet => format!("{:02}-{scene:?}", number + 1),
+						_ => format!("{:02}-{scene:?}-Update{updates:?}", number + 1),
+					};
+					let file =
+						folder.join(format!("{name}-{}{suffix}.png", language.code()));
+					Self::shoot(&mut cx, size(px(width), px(height)), &file, |cx| {
+						let updates = cx.new(|_| updates.center());
+						scene.screen(language, updates, cx)
 					})?;
+					files.push(file);
 				}
 			}
 		}
+
+		let (width, height) = About::SIZE;
+		for updates in Updates::ALL {
+			for language in Locale::LANGUAGES {
+				let file =
+					folder.join(format!("About-{updates:?}-{}.png", language.code()));
+				Self::shoot(&mut cx, size(px(width), px(height)), &file, |cx| {
+					let updates = cx.new(|_| updates.center());
+					About::new(language, updates, cx)
+				})?;
+				files.push(file);
+			}
+		}
 		Ok(files)
+	}
+
+	/// Opens a window that nobody sees, lets `build` fill it, and saves
+	/// what it shows.
+	fn shoot<V: Render + 'static>(
+		cx: &mut VisualTestAppContext,
+		size: Size<Pixels>,
+		file: &Path,
+		build: impl FnOnce(&mut Context<V>) -> V,
+	) -> Result<(), Box<dyn StdError>> {
+		let window = cx.open_offscreen_window(size, |window, cx| {
+			window.set_rem_size(px(Theme::FONT_SIZE));
+			cx.new(build)
+		})?;
+		cx.run_until_parked();
+		cx.advance_clock(Self::MOMENT);
+
+		let image = cx.update_window(window.into(), |_, window, cx| {
+			window.draw(cx).clear(cx);
+			window.render_to_image()
+		})??;
+		image.save(file)?;
+		cx.update_window(window.into(), |_, window, _| window.remove_window())?;
+		Ok(())
 	}
 }

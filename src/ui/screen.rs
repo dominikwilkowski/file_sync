@@ -11,12 +11,16 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use gpui::{AppContext, Context, PathPromptOptions, PromptLevel, Task, Window};
+use gpui::{
+	AppContext, Context, Entity, PathPromptOptions, PromptLevel, Subscription,
+	Task, Window,
+};
 
 use super::{
 	activity::Activity,
 	remembered::Remembered,
 	texts::{Folders, Language},
+	update_center::UpdateCenter,
 };
 use crate::engine::{
 	Change, Diff, Error, Mode, Progress, Report, Side, SyncReport,
@@ -128,9 +132,12 @@ pub struct Screen {
 	pub(super) source: FolderSlot,
 	pub(super) target: FolderSlot,
 	pub(super) phase: Phase,
+	/// What the app knows about newer versions of itself.
+	pub(super) updates: Entity<UpdateCenter>,
 	job: Option<Job>,
 	remembered_file: Option<PathBuf>,
 	_watch: Task<()>,
+	_updates_seen: Subscription,
 }
 
 impl Screen {
@@ -144,6 +151,7 @@ impl Screen {
 	pub fn new(
 		remembered_file: Option<PathBuf>,
 		language: &'static dyn Language,
+		updates: Entity<UpdateCenter>,
 		cx: &mut Context<Self>,
 	) -> Self {
 		let remembered =
@@ -161,6 +169,9 @@ impl Screen {
 			phase: Phase::Idle,
 			job: None,
 			remembered_file,
+			// Whatever changes about updates is shown right away.
+			_updates_seen: cx.observe(&updates, |_, _, cx| cx.notify()),
+			updates,
 			_watch: Self::watch_folders(cx),
 		}
 	}
@@ -405,17 +416,22 @@ impl Screen {
 			let outcome = worker.await;
 			this
 				.update(cx, |this, cx| {
-					this.finish(match outcome {
-						Ok(result) => finished(result),
-						Err(Error::Cancelled) => Phase::Idle,
-						Err(error) => Phase::Failed(error),
-					});
+					this.finish(
+						match outcome {
+							Ok(result) => finished(result),
+							Err(Error::Cancelled) => Phase::Idle,
+							Err(error) => Phase::Failed(error),
+						},
+						cx,
+					);
 					cx.notify();
 				})
 				.ok();
 		})
 		.detach();
 
+		// An update would cut this work off, so it has to wait.
+		self.updates.update(cx, |updates, cx| updates.set_busy(true, cx));
 		self.job = Some(Job {
 			cancel,
 			board,
@@ -427,8 +443,9 @@ impl Screen {
 	/// Ends the running work and shows its outcome. A finished comparison
 	/// also tells how many files each folder holds, which is kept for the
 	/// next one.
-	fn finish(&mut self, outcome: Phase) {
+	fn finish(&mut self, outcome: Phase, cx: &mut Context<Self>) {
 		self.job = None;
+		self.updates.update(cx, |updates, cx| updates.set_busy(false, cx));
 		if let Phase::Compared(diff) = &outcome {
 			self.source.files = Some(diff.source_files);
 			self.target.files = Some(diff.target_files);
@@ -448,6 +465,8 @@ impl Screen {
 		phase: Phase,
 		running: Duration,
 		language: &'static dyn Language,
+		updates: Entity<UpdateCenter>,
+		cx: &mut Context<Self>,
 	) -> Self {
 		let job = match &phase {
 			Phase::Working(activity) => Some(Job {
@@ -467,6 +486,8 @@ impl Screen {
 			phase,
 			job,
 			remembered_file: None,
+			_updates_seen: cx.observe(&updates, |_, _, cx| cx.notify()),
+			updates,
 			_watch: Task::ready(()),
 		}
 	}
@@ -526,8 +547,10 @@ mod tests {
 			cx: &'a mut TestAppContext,
 		) -> (Entity<Screen>, &'a mut VisualTestContext) {
 			let file = self.file.clone();
-			let (screen, cx) =
-				cx.add_window_view(|_, cx| Screen::new(Some(file), &German, cx));
+			let (screen, cx) = cx.add_window_view(|_, cx| {
+				let updates = cx.new(|cx| UpdateCenter::new(None, cx));
+				Screen::new(Some(file), &German, updates, cx)
+			});
 			cx.run_until_parked();
 			(screen, cx)
 		}
@@ -767,6 +790,23 @@ mod tests {
 	}
 
 	#[gpui::test]
+	fn running_work_holds_updates_back(cx: &mut TestAppContext) {
+		let desk = Desk::remembering_both();
+		desk.pair.in_source("a.jpg", b"photo");
+		let (screen, cx) = desk.open(cx);
+
+		screen.update(cx, |screen, cx| screen.compare(Mode::Quick, cx));
+		screen.read_with(cx, |screen, cx| {
+			assert!(screen.updates.read(cx).is_busy());
+		});
+		cx.run_until_parked();
+
+		screen.read_with(cx, |screen, cx| {
+			assert!(!screen.updates.read(cx).is_busy());
+		});
+	}
+
+	#[gpui::test]
 	fn folders_cannot_be_changed_while_work_is_running(cx: &mut TestAppContext) {
 		let desk = Desk::remembering_both();
 		let (screen, cx) = desk.open(cx);
@@ -817,8 +857,10 @@ mod tests {
 		let desk = Desk::remembering_both();
 		desk.pair.in_source("a.jpg", b"photo");
 		let file = desk.file.clone();
-		let (screen, cx) =
-			cx.add_window_view(|_, cx| Screen::new(Some(file), &English, cx));
+		let (screen, cx) = cx.add_window_view(|_, cx| {
+			let updates = cx.new(|cx| UpdateCenter::new(None, cx));
+			Screen::new(Some(file), &English, updates, cx)
+		});
 		cx.run_until_parked();
 		screen.update(cx, |screen, cx| screen.compare(Mode::Quick, cx));
 		cx.run_until_parked();

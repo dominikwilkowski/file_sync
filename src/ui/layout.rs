@@ -1,6 +1,6 @@
 //! How the screen is drawn. What it shows is decided in `screen`.
 
-use std::{ops::Range, time::Duration};
+use std::{ops::Range, sync::Arc, time::Duration};
 
 use gpui::{
 	Animation, AnimationExt, AnyElement, App, Bounds, Context, Div, FontWeight,
@@ -11,19 +11,23 @@ use gpui::{
 use gpui_platform::application;
 
 use super::{
+	about::About,
 	activity::Activity,
 	motion::{Connector, Motion},
 	remembered::Remembered,
 	screen::{Phase, Screen},
 	texts::{Language, Locale},
 	theme::Theme,
+	update_center::UpdateCenter,
+	update_offer::UpdateOffer,
 	widgets::{Badge, Button, Hint, ProgressBar, Stat},
 };
-use crate::engine::{
-	Change, Diff, Error, Extent, Finding, Mode, Side, SyncReport,
+use crate::{
+	engine::{Change, Diff, Error, Extent, Finding, Mode, Side, SyncReport},
+	update::{Updater, Updates},
 };
 
-actions!(file_sync, [Quit]);
+actions!(file_sync, [Quit, ShowAbout]);
 
 impl Phase {
 	/// What the lane between the two folders shows.
@@ -43,39 +47,84 @@ impl Screen {
 	const FAILURES_SHOWN: usize = 4;
 	/// Width of the column beside the list of differences, in font sizes.
 	const SUMMARY_WIDTH: f32 = 17.0;
+	/// How far the update note floats above the bottom edge, in font sizes.
+	const NOTE_LIFT: f32 = 5.2;
 
 	/// Opens the app's window and runs until it is closed.
 	pub fn launch() {
-		application().with_quit_mode(QuitMode::LastWindowClosed).run(
-			|cx: &mut App| {
-				let name = env!("CARGO_PKG_NAME");
-				let language = Locale::system();
-				cx.on_action(|_: &Quit, cx| cx.quit());
-				cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-				cx.set_menus([
-					Menu::new(name).items([MenuItem::action(language.quit(), Quit)])
-				]);
+		application().with_quit_mode(QuitMode::Explicit).run(|cx: &mut App| {
+			let name = env!("CARGO_PKG_NAME");
+			let language = Locale::system();
+			let updater = Updater::for_this_app()
+				.map(|updater| Arc::new(updater) as Arc<dyn Updates>);
+			let updates = cx.new(|cx| UpdateCenter::new(updater, cx));
 
-				let (width, height) = Theme::WINDOW;
-				let (min_width, min_height) = Theme::WINDOW_MIN;
-				let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-				let options = WindowOptions {
-					window_bounds: Some(WindowBounds::Windowed(bounds)),
-					window_min_size: Some(size(px(min_width), px(min_height))),
-					titlebar: Some(TitlebarOptions {
-						title: Some(name.into()),
-						..Default::default()
-					}),
+			cx.on_action(|_: &Quit, cx| cx.quit());
+			cx.on_action({
+				let updates = updates.clone();
+				move |_: &ShowAbout, cx| About::show(language, updates.clone(), cx)
+			});
+			cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+			cx.set_menus([Menu::new(name).items([
+				MenuItem::action(language.about(name), ShowAbout),
+				MenuItem::separator(),
+				MenuItem::action(language.quit(), Quit),
+			])]);
+			// The app is its main window: once that is closed, the About
+			// window does not keep it running.
+			cx.on_window_closed(|cx, _| {
+				let main_window_open = cx
+					.windows()
+					.into_iter()
+					.any(|window| window.downcast::<Self>().is_some());
+				if !main_window_open {
+					cx.quit();
+				}
+			})
+			.detach();
+
+			let (width, height) = Theme::WINDOW;
+			let (min_width, min_height) = Theme::WINDOW_MIN;
+			let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+			let options = WindowOptions {
+				window_bounds: Some(WindowBounds::Windowed(bounds)),
+				window_min_size: Some(size(px(min_width), px(min_height))),
+				titlebar: Some(TitlebarOptions {
+					title: Some(name.into()),
 					..Default::default()
-				};
-				cx.open_window(options, |window, cx| {
-					window.set_rem_size(px(Theme::FONT_SIZE));
-					cx.new(|cx| Screen::new(Remembered::config_file(), language, cx))
+				}),
+				..Default::default()
+			};
+			cx.open_window(options, |window, cx| {
+				window.set_rem_size(px(Theme::FONT_SIZE));
+				cx.new(|cx| {
+					Screen::new(Remembered::config_file(), language, updates, cx)
 				})
-				.detach_and_log_err(cx);
-				cx.activate(true);
-			},
-		);
+			})
+			.detach_and_log_err(cx);
+			cx.activate(true);
+		});
+	}
+
+	/// The note in the corner that a newer version exists. It floats above
+	/// the screen and waits there; nothing happens until its button is
+	/// pressed.
+	fn update_note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+		UpdateOffer::has_something(self.updates.read(cx)).then(|| {
+			Self::panel()
+				.absolute()
+				// Above the row of buttons, so that it covers none of them.
+				.bottom(rems(Self::NOTE_LIFT))
+				.right(rems(1.0))
+				.w(rems(Self::SUMMARY_WIDTH))
+				.p_4()
+				.shadow_lg()
+				// Clicks on the note do not reach what lies beneath it.
+				.occlude()
+				.child(
+					UpdateOffer::new(self.language, self.updates.clone()).postponable(),
+				)
+		})
 	}
 
 	/// A white, rounded box.
@@ -582,6 +631,7 @@ impl Render for Screen {
 		cx: &mut Context<Self>,
 	) -> impl IntoElement {
 		div()
+			.relative()
 			.size_full()
 			.flex()
 			.flex_col()
@@ -591,6 +641,7 @@ impl Render for Screen {
 			.text_color(rgb(Theme::TEXT))
 			.child(self.folder_cards(cx))
 			.child(self.body(cx))
+			.children(self.update_note(cx))
 	}
 }
 
